@@ -72,9 +72,10 @@
       // stops, then the weather and the rest under them (storm.js takes the
       // accounts away for the length of it).
       only: () => !document.documentElement.hasAttribute('data-storm-on'),
-      watch: ['snowCountBadge', 'seasonBadge'],
+      watch: ['snowCountBadge', 'seasonBadge', 'snowLookBadge'],
       parts: [
         { id: 'route', icon: '🚚', name: 'Route', words: () => said('snowCountBadge') || 'The accounts' },
+        { id: 'quote', icon: '📍', name: 'To quote', words: () => said('snowLookBadge') || 'Nothing waiting' },
         { id: 'storms', icon: '❄️', name: 'Storms', words: () => 'Closed & billable' },
         { id: 'season', icon: '📅', name: 'Season', words: () => said('seasonBadge') || 'By account' },
       ],

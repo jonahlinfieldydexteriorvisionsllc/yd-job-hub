@@ -1215,6 +1215,17 @@
         rows.push(line('⚠️', '<b>The post finder needs you</b>', esc(trouble), '', 'openAsks()'));
       }
     }
+    // Snow requests waiting on a quote (snowlook.js): one line, a tap opens
+    // the list on the Snow tab in driving order.
+    if (window.YDSnowLook && YDSnowLook.counts) {
+      const sl = YDSnowLook.counts();
+      if (sl.look || sl.noAddress) {
+        any = true;
+        rows.push(line('📍', '<b>' + (sl.look ? sl.look + ' snow propert' + (sl.look === 1 ? 'y' : 'ies') + ' to look at' : sl.noAddress + ' snow request' + (sl.noAddress === 1 ? '' : 's') + ' with no address') + '</b>',
+          esc((sl.towns.length ? sl.towns.slice(0, 4).join(' · ') + ' — ' : '') + (sl.look ? 'in driving order' : 'add it once they say') +
+            (sl.look && sl.noAddress ? ' · ' + sl.noAddress + ' with no address yet' : '')), '', 'openSnowLook()'));
+      }
+    }
     // Google reviews with a reply written for them (reviews.js): one line,
     // a tap opens the list on Media.
     if (isOwner() && window.YDReviews && YDReviews.ready) {
@@ -1640,7 +1651,7 @@
   });
   ['yd-jobs-changed', 'yd-jobs-restored', 'yd-calendar-changed', 'yd-cards-changed', 'yd-boards-changed', 'yd-boards-ready',
    'yd-clock-changed', 'yd-requests', 'yd-receipts', 'yd-remind-me', 'yd-equipment-changed', 'yd-crew-notes',
-   'yd-crew-jobs', 'yd-storm-changed', 'yd-forecast', 'yd-paysheet', 'yd-outreach', 'yd-invoices', 'yd-subs', 'yd-eod', 'yd-workdone', 'yd-thanks', 'yd-inbox', 'yd-stormwatch', 'yd-deadlines', 'yd-dig-tickets', 'yd-social', 'yd-bills', 'yd-asks', 'yd-reviews'].forEach(name => document.addEventListener(name, soon));
+   'yd-crew-jobs', 'yd-storm-changed', 'yd-forecast', 'yd-paysheet', 'yd-outreach', 'yd-invoices', 'yd-subs', 'yd-eod', 'yd-workdone', 'yd-thanks', 'yd-inbox', 'yd-stormwatch', 'yd-deadlines', 'yd-dig-tickets', 'yd-social', 'yd-bills', 'yd-asks', 'yd-reviews', 'yd-snow-look'].forEach(name => document.addEventListener(name, soon));
   // Back to the app after a while: the day may have turned over.
   document.addEventListener('visibilitychange', () => { if (!document.hidden && showing()) render(); else manageTicker(); });
 

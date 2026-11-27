@@ -42,6 +42,7 @@ const SHELL = [
   './pinplace.js',
   './snowmap.js',
   './snowstats.js',
+  './snowlook.js',
   './recurring.js',
   './boards.js',
   './calendar.js',

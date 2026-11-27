@@ -6597,3 +6597,36 @@ html[data-bids-page] #panel-boards .section-head { display: none; }
 .ss-near { font-size:13.5px; margin:0 0 8px; padding:8px 10px; border-radius:8px; background:var(--st-info-soft, rgba(102,65,143,.08)); }
 .ss-rough strong { opacity:.8; }
 .ss-calc-row .ss-sub { display:inline; }
+
+/* ---- Snow properties to quote (snowlook.js) ---- */
+.sl-lead { margin:0 0 12px; font-size:13.5px; }
+.sl-addbar { margin:0 0 12px; }
+.sl-add, .sl-ask { display:flex; flex-wrap:wrap; gap:8px 10px; align-items:flex-end; margin:8px 0 12px; padding:12px; border-radius:8px;
+  background:var(--surface-2); border:1.5px dashed var(--border-strong); }
+.sl-add label, .sl-ask label { display:flex; flex-direction:column; gap:4px; font-size:12.5px; font-weight:600; flex:1 1 180px; min-width:0; }
+.sl-ask label.sl-zipl, .sl-ask .sl-zip { flex:0 1 110px; }
+.sl-add .sl-btns { flex:1 1 100%; }
+.sl-group { margin:0 0 18px; }
+.sl-group-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; margin:0 0 8px; }
+.sl-group-head small { font-size:12.5px; }
+.sl-maps { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 10px; }
+.sl-stop { border:1px solid var(--border); border-radius:10px; padding:12px; margin:0 0 10px; background:var(--surface); min-width:0; }
+.sl-head { display:flex; gap:10px; align-items:flex-start; min-width:0; }
+.sl-n { flex:0 0 auto; min-width:28px; height:28px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+  background:var(--brand); color:#fff; font-weight:700; font-size:13px; }
+.sl-who { min-width:0; overflow-wrap:anywhere; }
+.sl-addr { font-size:15px; font-weight:600; margin:2px 0; }
+.sl-what { font-size:13.5px; margin:8px 0 0; overflow-wrap:anywhere; }
+.sl-note { font-size:13px; margin:8px 0 0; padding:6px 9px; border-radius:6px; background:var(--st-soon-soft, rgba(242,194,48,.18)); }
+.sl-btns { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0 0; }
+.sl-btns .btn, .sl-maps .btn, .sl-ask .btn, .sl-addbar .btn { text-decoration:none; }
+.sl-noaddr { background:var(--surface-2); }
+.sl-fold { margin:0 0 12px; border:1px solid var(--border); border-radius:8px; padding:8px 12px; }
+.sl-fold summary { cursor:pointer; font-weight:600; min-height:32px; display:flex; align-items:center; }
+.sl-done { padding:8px 0; border-top:1px solid var(--border); font-size:13.5px; overflow-wrap:anywhere; }
+.sl-done .btn { margin-top:6px; }
+.sl-empty { margin:6px 0 14px; }
+@media (pointer: coarse), (max-width:1024px) {
+  .sl-btns .btn, .sl-maps .btn, .sl-ask .btn, .sl-addbar .btn, .sl-done .btn { min-height:44px; display:inline-flex; align-items:center; }
+  .sl-fold summary { min-height:44px; }
+}
