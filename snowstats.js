@@ -24,33 +24,43 @@
 // that turns square feet into minutes and minutes into a price, learning from
 // every property that has both a map and timed visits. Nothing here is saved:
 // it is worked out each time from what is there, so each storm and each map
-// makes it better. Only for whoever sees snow prices.
+// makes it better. Only for whoever sees snow prices (the spreadsheet's
+// winters only for the owner, as their record is his alone).
 (function () {
   const el = id => document.getElementById(id);
   const sees = () => typeof ydCan === 'function' && (ydCan('snowPrices', 'see') || ydCan('billing', 'see'));
   const BANDS = [['1-3', '1–3"'], ['3-6', '3–6"'], ['6+', 'Over 6"']];
-  const bandOf = inches => (inches == null || !isFinite(inches) ? null : inches <= 3 ? '1-3' : inches <= 6 ? '3-6' : '6+');
+  const bandOf = inches => (inches == null || !isFinite(inches) || inches <= 0 ? null : inches <= 3 ? '1-3' : inches <= 6 ? '3-6' : '6+');
   const ELEV_URL = 'https://epqs.nationalmap.gov/v1/json';
   const ELEV_KEY = 'ydjobhub_elevations';
-  const MOST_CORNERS = 12;           // heights asked for one property's plow areas, at most
+  const ELEV_WAIT_MS = 8000;         // one height asked for, at most this long
+  const ELEV_RETRY_MS = 7 * 86400000; // a corner the USGS couldn't answer is asked again a week later
+  const ELEV_PER_RUN = 60;           // new heights asked for in one go; the rest the next time
+  const CORNERS_PER_MARK = 8;
+  const MIN_RUN_FT = 30;             // a grade over less than this says more about where a corner was put than the ground
   const STEEP = 8;                   // percent: a drive steeper than this is said to be steep
+  const FEW = 3;                     // fewer properties learned from than this: the price is a rough guess
 
   let history = null;                // settings/snowHistory, once read
   let historyTried = false;
   let live = [];                     // this Job Hub's closed storms, flattened
   let liveAt = 0;
   let calc = { plow: '', shovel: '' };
-  let grades = {};                   // accountId -> {pct, from, to} | null (none to work out)
+  let grades = {};                   // accountId -> {pct, rise, run, sig} | {sig, none} | {sig, failed}
+  let gradesRunning = false;
   let drawing = false, again = false;
 
   // ------------------------------------------------------------ matching
   // A name on his old sheet to one of today's accounts: "Anne Smith" is
   // "Ann Smith", "J Pat Doe // Lee Robi" (cut off in the sheet) is
-  // "J Pat Doe / Lee Robinson". Two words alike, or the same last name with
-  // the same first letter; the only one that fits, or none.
+  // "J Pat Doe / Lee Robinson". The last names alike and the first names the
+  // same or sharing their first three letters, so "Mark Lee" is never "Mike
+  // Lee"; a one-word name only its exact self. The one that fits best, and
+  // none when two fit as well.
   const words = s => String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/)
     .filter(w => w && ['and', 'the', 'llc', 'inc'].indexOf(w) === -1);
   const alike = (x, y) => x === y || (x.length >= 4 && y.length >= 4 && (x.indexOf(y) === 0 || y.indexOf(x) === 0));
+  const firstAlike = (x, y) => x === y || (x.length >= 3 && y.length >= 3 && x.slice(0, 3) === y.slice(0, 3));
   function matchAccount(name, accts) {
     const h = words(name);
     if (!h.length) return null;
@@ -58,13 +68,15 @@
     accts.forEach(a => {
       const t = words(String(a.name || '').split(/\s[—–-]\s/)[0]);
       if (!t.length) return;
-      const score = h.filter(x => t.some(y => alike(x, y))).length;
-      const sameLast = h.length > 1 && t.length > 1 && h[h.length - 1] === t[t.length - 1] && h[0][0] === t[0][0];
-      const ok = score >= 2 || (h.length === 1 && t.length === 1 && score === 1) || sameLast;
+      let ok, score = 1;
+      if (h.length === 1 || t.length === 1) ok = h.length === 1 && t.length === 1 && h[0] === t[0];
+      else {
+        ok = alike(h[h.length - 1], t[t.length - 1]) && firstAlike(h[0], t[0]);
+        score = h.filter(x => t.some(y => alike(x, y))).length;
+      }
       if (!ok) return;
-      const s = Math.max(score, sameLast ? 2 : 0);
-      if (s > bestScore) { best = a.id; bestScore = s; tie = false; }
-      else if (s === bestScore) tie = true;
+      if (score > bestScore) { best = a.id; bestScore = score; tie = false; }
+      else if (score === bestScore) tie = true;
     });
     return tie ? null : best;
   }
@@ -114,8 +126,14 @@
   async function readHistory() {
     if (historyTried || !window.YDDb) return;
     historyTried = true;
+    // The spreadsheet's winters are the owner's record alone (the rules say
+    // so): anyone else sees Job Hub's own storms, without asking.
+    if (!(window.YDAuth && YDAuth.isOwner)) return;
     try { history = await YDDb.get('settings', 'snowHistory'); }
-    catch (e) { historyTried = false; console.warn('[snow numbers] history not read:', e); }
+    catch (e) {
+      if (!(e && e.code === 'permission-denied')) historyTried = false;
+      console.warn('[snow numbers] history not read:', e);
+    }
   }
 
   // ---------------------------------------------------------------- maths
@@ -134,10 +152,12 @@
   // Minutes that say how long the work took: timed, not copied from another
   // row of the sheet, and not a walks-only visit (part of the job).
   const timed = v => v.minutes != null && v.minutes > 0 && !v.copied && !v.walks;
+  const withDrive = v => timed(v) && v.drive != null && v.drive >= v.minutes;
   const money = c => (typeof fmtMoney === 'function' ? fmtMoney(c / 100) : '$' + (c / 100).toFixed(2));
   const round5 = c => Math.round(c / 500) * 500;
 
-  // The areas on a property's map: plow and shovel, measured on site where typed.
+  // The areas on a property's map: plow and shovel, measured on site where
+  // typed, and each plow area's corners (for its grade).
   function areasOf(id) {
     const a = window.YDSnow && YDSnow.accounts()[id];
     if (!a || !window.YDSnowMap || !YDSnowMap.marksOf) return null;
@@ -147,95 +167,149 @@
     const sum = kind => marks.filter(m => m.kind === kind).reduce((s, m) => s + size(m), 0);
     const plow = sum('plow'), shovel = sum('shovel');
     if (!(plow + shovel > 0)) return null;
-    return { plow: plow, shovel: shovel, draft: !!(a.siteMap && a.siteMap.draft), corners: marks.filter(m => m.kind === 'plow').reduce((l, m) => l.concat(m.pts), []) };
+    return { plow: plow, shovel: shovel, draft: !!(a.siteMap && a.siteMap.draft),
+             plowMarks: marks.filter(m => m.kind === 'plow').map(m => m.pts) };
   }
 
-  // Per depth: minutes on site, the price, and what an hour on site earns.
+  // Per depth: minutes on site, the price, and what an hour there earns --
+  // on site only, and with the drive where the sheet kept it.
   function byBand(visits) {
     const out = {};
     BANDS.forEach(([b]) => {
       const vs = visits.filter(v => v.band === b);
-      const t = vs.filter(timed);
+      const t = vs.filter(timed), dr = vs.filter(withDrive);
+      const rate = t.map(v => v.cents / v.minutes * 60);
       out[b] = {
         visits: vs.length, timed: t.length, minutes: median(t.map(v => v.minutes)), cents: median(vs.map(v => v.cents)),
-        perHour: median(t.map(v => v.cents / v.minutes * 60)),
-        perHourLo: quart(t.map(v => v.cents / v.minutes * 60), 0.25), perHourHi: quart(t.map(v => v.cents / v.minutes * 60), 0.75),
+        perHour: median(rate), perHourLo: quart(rate, 0.25), perHourHi: quart(rate, 0.75),
+        perHourDrive: dr.length ? median(dr.map(v => v.cents / v.drive * 60)) : null, drives: dr.length,
+        sheet: vs.filter(v => v.from === 'sheet').length, storms: vs.filter(v => v.from === 'storm').length,
+        crewKnown: t.filter(v => v.crew).length,
       };
     });
     return out;
   }
 
-  // Square feet to minutes, per depth: a straight line through the
-  // properties that have both a map and timed visits (minutes = a set time to
-  // get going + so long a thousand square feet); with fewer than three, or a
-  // line that makes no sense, minutes for each thousand square feet alone.
+  // Square feet to minutes, per depth, from the properties that have both a
+  // map and timed visits. Four or more: plow and shovel timed apart
+  // (minutes = a set time + so long a thousand square feet of each), since a
+  // shovel is far slower a square foot than a plow; fewer, or an answer that
+  // makes no sense, plow and shovel together (a set time once three have
+  // both, else minutes per thousand square feet alone).
+  function solve3(A, y) {
+    // Least squares for three unknowns: (AᵀA) x = Aᵀy, by Cramer's rule.
+    const M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], r = [0, 0, 0];
+    A.forEach((row, i) => { for (let j = 0; j < 3; j++) { r[j] += row[j] * y[i]; for (let k = 0; k < 3; k++) M[j][k] += row[j] * row[k]; } });
+    const det = m => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    const D = det(M);
+    if (Math.abs(D) < 1e-9) return null;
+    return [0, 1, 2].map(c => det(M.map((row, i) => row.map((v, k) => (k === c ? r[i] : v)))) / D);
+  }
   function model(props) {
     const out = {};
     BANDS.forEach(([b]) => {
-      const pts = props.filter(p => p.area && p.bands[b].minutes != null).map(p => [(p.area.plow + p.area.shovel) / 1000, p.bands[b].minutes, p]);
+      const pts = props.filter(p => p.area && p.bands[b].minutes != null)
+        .map(p => ({ plow: p.area.plow / 1000, shovel: p.area.shovel / 1000, min: p.bands[b].minutes, p: p }));
       if (!pts.length) { out[b] = null; return; }
       const n = pts.length;
-      const mx = pts.reduce((s, p) => s + p[0], 0) / n, my = pts.reduce((s, p) => s + p[1], 0) / n;
-      const vx = pts.reduce((s, p) => s + (p[0] - mx) * (p[0] - mx), 0);
-      let a = 0, k = pts.reduce((s, p) => s + p[1], 0) / pts.reduce((s, p) => s + p[0], 0);
+      const areas = pts.map(q => (q.plow + q.shovel) * 1000);
+      const base = { n: n, drafts: pts.filter(q => q.p.area.draft).length, lo: Math.min.apply(null, areas), hi: Math.max.apply(null, areas) };
+      if (n >= 4 && pts.some(q => q.shovel > 0) && pts.some(q => q.plow > 0)) {
+        const x = solve3(pts.map(q => [1, q.plow, q.shovel]), pts.map(q => q.min));
+        if (x && x.every(v => v >= 0) && (x[1] > 0 || x[2] > 0)) {
+          out[b] = Object.assign(base, { how: 'apart', a: x[0], plowK: x[1], shovelK: x[2] });
+          return;
+        }
+      }
+      const xs = pts.map(q => q.plow + q.shovel), ys = pts.map(q => q.min);
+      const mx = xs.reduce((s, v) => s + v, 0) / n, my = ys.reduce((s, v) => s + v, 0) / n;
+      const vx = xs.reduce((s, v) => s + (v - mx) * (v - mx), 0);
+      let a = 0, k = ys.reduce((s, v) => s + v, 0) / (xs.reduce((s, v) => s + v, 0) || 1);
       if (n >= 3 && vx > 0) {
-        const slope = pts.reduce((s, p) => s + (p[0] - mx) * (p[1] - my), 0) / vx;
+        const slope = xs.reduce((s, v, i) => s + (v - mx) * (ys[i] - my), 0) / vx;
         const icpt = my - slope * mx;
         if (slope > 0 && icpt >= 0) { a = icpt; k = slope; }
       }
-      out[b] = { a: a, k: k, n: n, line: a > 0, names: pts.map(p => p[2].name) };
+      out[b] = Object.assign(base, { how: a > 0 ? 'line' : 'ratio', a: a, plowK: k, shovelK: k });
     });
     return out;
   }
+  const minutesFor = (f, plow, shovel) => f.a + f.plowK * plow / 1000 + f.shovelK * shovel / 1000;
 
   // ---------------------------------------------------------------- slope
-  // The ground's height at each corner of the plow areas, from the USGS
-  // (kept on this device; heights don't change), and the grade between the
-  // highest and the lowest corner.
+  // The ground's height at the corners of each plow area, from the USGS (kept
+  // on this device; heights don't change, and a corner it couldn't answer is
+  // left a week), and the grade between the highest and lowest corner of the
+  // steepest area. One look at a time, each height given up after 8 seconds,
+  // and at most 60 new heights asked for in one go.
   let heights = null;
   function heightsKept() {
     if (heights) return heights;
     try { heights = JSON.parse(localStorage.getItem(ELEV_KEY) || '{}') || {}; } catch (e) { heights = {}; }
     return heights;
   }
+  const keepHeights = () => { try { localStorage.setItem(ELEV_KEY, JSON.stringify(heights)); } catch (e) { /* full: asked again next time */ } };
   const keyOf = p => p[0].toFixed(5) + ',' + p[1].toFixed(5);
-  async function heightAt(p) {
+  async function heightAt(p, budget) {
     const kept = heightsKept();
-    const k = keyOf(p);
-    if (kept[k] != null) return kept[k];
-    const r = await fetch(ELEV_URL + '?x=' + p[1].toFixed(6) + '&y=' + p[0].toFixed(6) + '&units=Feet&wkid=4326');
-    if (!r.ok) throw new Error('elevation ' + r.status);
-    const v = Number((await r.json()).value);
-    if (!isFinite(v) || v < -1000) throw new Error('no height there');
-    kept[k] = Math.round(v * 10) / 10;
-    try { localStorage.setItem(ELEV_KEY, JSON.stringify(kept)); } catch (e) { /* full: asked again next time */ }
-    return kept[k];
+    const k = keyOf(p), was = kept[k];
+    if (typeof was === 'number') return was;
+    if (was && was.fail && Date.now() - was.fail < ELEV_RETRY_MS) throw new Error('no height there');
+    if (budget.left <= 0) throw new Error('later');
+    budget.left--;
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const stop = ctl ? setTimeout(() => ctl.abort(), ELEV_WAIT_MS) : null;
+    try {
+      const r = await fetch(ELEV_URL + '?x=' + p[1].toFixed(6) + '&y=' + p[0].toFixed(6) + '&units=Feet&wkid=4326', ctl ? { signal: ctl.signal } : {});
+      if (!r.ok) throw new Error('elevation ' + r.status);
+      const v = Number((await r.json()).value);
+      if (!isFinite(v) || v < -1000) { kept[k] = { fail: Date.now() }; keepHeights(); throw new Error('no height there'); }
+      kept[k] = Math.round(v * 10) / 10;
+      keepHeights();
+      return kept[k];
+    } finally { if (stop) clearTimeout(stop); }
   }
   const feetBetween = (p, q) => {
     const lat0 = (p[0] + q[0]) / 2 * Math.PI / 180;
     const dx = (q[1] - p[1]) * 111320 * Math.cos(lat0), dy = (q[0] - p[0]) * 110540;
     return Math.hypot(dx, dy) * 3.28084;
   };
-  async function gradeOf(id, corners) {
-    const pts = corners.slice(0, MOST_CORNERS);
-    if (pts.length < 2) return null;
-    const hs = [];
-    for (const p of pts) hs.push(await heightAt(p));
-    let lo = 0, hi = 0;
-    hs.forEach((h, i) => { if (h < hs[lo]) lo = i; if (h > hs[hi]) hi = i; });
-    const run = feetBetween(pts[lo], pts[hi]);
-    if (run < 15) return { pct: 0, rise: hs[hi] - hs[lo] };
-    return { pct: Math.round((hs[hi] - hs[lo]) / run * 1000) / 10, rise: Math.round((hs[hi] - hs[lo]) * 10) / 10 };
+  // The steepest of the plow areas: {pct, rise, run}, or {none} when no area
+  // runs MIN_RUN_FT between its highest and lowest corners.
+  async function gradeOf(marks, budget) {
+    budget = budget || { left: ELEV_PER_RUN };
+    let best = null;
+    for (const pts of marks) {
+      const ps = pts.slice(0, CORNERS_PER_MARK);
+      if (ps.length < 2) continue;
+      const hs = [];
+      for (const p of ps) hs.push(await heightAt(p, budget));
+      let lo = 0, hi = 0;
+      hs.forEach((h, i) => { if (h < hs[lo]) lo = i; if (h > hs[hi]) hi = i; });
+      const run = feetBetween(ps[lo], ps[hi]);
+      if (run < MIN_RUN_FT) continue;
+      const g = { pct: Math.round((hs[hi] - hs[lo]) / run * 1000) / 10, rise: Math.round((hs[hi] - hs[lo]) * 10) / 10, run: Math.round(run) };
+      if (!best || g.pct > best.pct) best = g;
+    }
+    return best || { none: true };
   }
   async function workOutGrades(props) {
+    if (gradesRunning) return;
+    gradesRunning = true;
     let changed = false;
-    for (const p of props) {
-      if (!p.accountId || !p.area || !p.area.corners.length) continue;
-      const sig = p.area.corners.map(keyOf).join(';');
-      if (grades[p.accountId] && grades[p.accountId].sig === sig) continue;
-      try { grades[p.accountId] = Object.assign({ sig: sig }, await gradeOf(p.accountId, p.area.corners)); changed = true; }
-      catch (e) { grades[p.accountId] = { sig: sig, failed: true }; }
-    }
+    const budget = { left: ELEV_PER_RUN };
+    try {
+      for (const p of props) {
+        if (!p.accountId || !p.area || !p.area.plowMarks.length) continue;
+        const sig = p.area.plowMarks.map(m => m.map(keyOf).join(',')).join(';');
+        const was = grades[p.accountId];
+        if (was && was.sig === sig && !was.later) continue;
+        try { grades[p.accountId] = Object.assign({ sig: sig }, await gradeOf(p.area.plowMarks, budget)); }
+        catch (e) { grades[p.accountId] = { sig: sig, failed: true, later: e && e.message === 'later' }; }
+        changed = true;
+        if (budget.left <= 0) break;
+      }
+    } finally { gradesRunning = false; }
     if (changed) render();
   }
 
@@ -256,53 +330,61 @@
       bands: byBand(p.visits), area: p.accountId ? areasOf(p.accountId) : null,
       now: p.accountId && window.YDSnow ? YDSnow.priceVisit(p.accountId, 2, 0, 2, false) : null,
       perHour: median(p.visits.filter(timed).map(v => v.cents / v.minutes * 60)),
-      drive: median(p.visits.filter(v => v.drive != null && v.minutes != null && v.drive > v.minutes && !v.copied).map(v => v.drive - v.minutes)),
+      drive: median(p.visits.filter(v => withDrive(v) && v.drive > v.minutes).map(v => v.drive - v.minutes)),
     })).sort((a, b) => (b.accountId ? 1 : 0) - (a.accountId ? 1 : 0) || b.visits.length - a.visits.length || String(a.name).localeCompare(String(b.name)));
   }
 
   function bandTiles(bb) {
     return '<div class="ss-tiles">' + BANDS.map(([b, label]) => {
       const x = bb[b];
+      const from = [x.sheet ? x.sheet + ' from your spreadsheet' : '', x.storms ? x.storms + ' from Job Hub storms' : ''].filter(Boolean).join(' · ');
       return '<div class="ss-tile"><div class="ss-tile-h">' + label + '</div>' +
         (x.visits ? '<div class="ss-big">' + (x.minutes != null ? Math.round(x.minutes) + ' min' : '—') + '</div>' +
           '<div class="ss-sub">on site, usual visit</div>' +
           '<div class="ss-line">' + (x.cents != null ? money(x.cents) + ' usual price' : '') + '</div>' +
           '<div class="ss-line">' + (x.perHour != null ? money(x.perHour) + ' an hour on site' : '') + '</div>' +
-          '<div class="ss-sub">' + x.visits + ' visit' + (x.visits === 1 ? '' : 's') + (x.timed !== x.visits ? ', ' + x.timed + ' timed' : '') + '</div>'
+          (x.perHourDrive != null ? '<div class="ss-line">' + money(x.perHourDrive) + ' an hour with the drive</div>' : '') +
+          '<div class="ss-sub">' + x.visits + ' visit' + (x.visits === 1 ? '' : 's') + (x.timed !== x.visits ? ', ' + x.timed + ' timed' : '') +
+            (from ? ' (' + from + ')' : '') + '</div>'
           : '<div class="ss-sub">No visits yet</div>') + '</div>';
-    }).join('') + '</div>';
+    }).join('') + '</div>' +
+      '<p class="ss-note">An hour is the whole crew’s, as it came (one or two people); the drive is counted only where your sheet kept the time with the drive.</p>';
   }
 
   function calcHtml(bb, m, props) {
-    const plow = Number(calc.plow) || 0, shovel = Number(calc.shovel) || 0, area = plow + shovel;
-    const mapped = props.filter(p => p.area && p.visits.some(timed)).length;
-    const withVisits = props.filter(p => p.accountId && p.visits.some(timed)).length;
+    const plow = Math.max(0, Number(calc.plow) || 0), shovel = Math.max(0, Number(calc.shovel) || 0), area = plow + shovel;
+    const noMap = props.filter(p => p.accountId && !p.area && p.visits.some(timed)).map(p => p.name);
     let out = '';
     if (!BANDS.some(([b]) => m[b])) {
       out = '<p class="ss-note">It learns how long a square foot takes from properties that have both a property map and timed visits. ' +
-        (withVisits ? withVisits + ' of your accounts have timed visits; ' + (mapped ? mapped : 'none') + ' of them have a map yet. ' : '') +
+        (noMap.length ? 'Accounts with timed visits but no map yet: ' + noMap.map(esc).join(', ') + '. ' : '') +
         'Draw their maps on the Route part (each account’s “Draw its map”), or let Claude draft them all there.</p>';
     } else if (!area) {
       out = '<p class="ss-note">Type the square feet from a property map (or measured) to see minutes and a price.</p>';
     } else {
-      out = '<div class="ss-calc-out">' + BANDS.map(([b, label]) => {
-        const f = m[b], rate = bb[b].perHour;
-        if (!f || rate == null) return '<div class="ss-calc-row"><b>' + label + '</b><span>Not enough visits yet</span></div>';
-        const mins = f.a + f.k * area / 1000;
-        const cents = round5(mins / 60 * rate);
-        const lo = bb[b].perHourLo != null ? round5(mins / 60 * bb[b].perHourLo) : null, hi = bb[b].perHourHi != null ? round5(mins / 60 * bb[b].perHourHi) : null;
-        return '<div class="ss-calc-row"><b>' + label + '</b><span>about ' + Math.max(1, Math.round(mins)) + ' min on site · <strong>' + money(cents) + '</strong> a push' +
-          (lo != null && hi != null && hi > lo ? ' (your accounts: ' + money(lo) + '–' + money(hi) + ')' : '') + '</span></div>';
-      }).join('') + '</div>';
-      // His own properties near that size, to check it against.
+      // His own properties near that size first: real prices to check against.
       const near = props.filter(p => p.area && p.now && p.now.totalCents && Math.abs(p.area.plow + p.area.shovel - area) <= area * 0.35)
         .sort((x, y) => Math.abs(x.area.plow + x.area.shovel - area) - Math.abs(y.area.plow + y.area.shovel - area)).slice(0, 4);
-      if (near.length) out += '<p class="ss-note">Your accounts near that size: ' + near.map(p => esc(p.name) + ' (' +
+      if (near.length) out += '<p class="ss-near">Your accounts near that size: ' + near.map(p => esc(p.name) + ' (' +
         Math.round(p.area.plow + p.area.shovel).toLocaleString() + ' sq ft, ' + money(p.now.totalCents) + ' for 2")').join(' · ') + '</p>';
+      out += '<div class="ss-calc-out">' + BANDS.map(([b, label]) => {
+        const f = m[b], rate = bb[b].perHour;
+        if (!f || rate == null) return '<div class="ss-calc-row"><b>' + label + '</b><span>Not enough visits yet</span></div>';
+        const mins = minutesFor(f, plow, shovel);
+        const cents = round5(mins / 60 * rate);
+        const lo = bb[b].perHourLo != null ? round5(mins / 60 * bb[b].perHourLo) : null, hi = bb[b].perHourHi != null ? round5(mins / 60 * bb[b].perHourHi) : null;
+        const rough = f.n < FEW;
+        const outside = area < f.lo * 0.7 ? ' · smaller than any property it learned from' : area > f.hi * 1.3 ? ' · bigger than any property it learned from' : '';
+        return '<div class="ss-calc-row' + (rough ? ' ss-rough' : '') + '"><b>' + label + '</b><span>about ' + Math.max(1, Math.round(mins)) + ' min on site · ' +
+          (rough ? 'rough guess ' : '') + '<strong>' + money(cents) + '</strong> a push' +
+          (lo != null && hi != null && hi > lo ? ' (your usual rates give ' + money(lo) + '–' + money(hi) + ')' : '') +
+          '<span class="ss-sub"> · learned from ' + f.n + ' propert' + (f.n === 1 ? 'y' : 'ies') + (f.drafts ? ', ' + f.drafts + ' of them Claude’s map drafts not checked yet' : '') + outside + '</span></span></div>';
+      }).join('') + '</div>';
       const used = BANDS.map(([b]) => m[b]).find(Boolean);
-      if (used) out += '<p class="ss-note">Learned from ' + used.n + ' propert' + (used.n === 1 ? 'y' : 'ies') + ' with a map and timed visits' +
-        (used.line ? '' : ' (minutes per thousand square feet; a set time to get going shows once three or more have both)') +
-        '. A price an hour on site is your usual for that depth.</p>';
+      if (used) out += '<p class="ss-note">' + (used.how === 'apart' ? 'Plow and shovel are timed apart. ' :
+        'Plow and shovel square feet are added together until four properties with both a map and visits let them be timed apart' +
+        (used.how === 'line' ? '' : ', and a set time to get going shows once three have both') + '. ') +
+        'The price is minutes at your usual rate an hour on site for that depth; salt, a steep drive and the inch rates over 3" aren’t in it.</p>';
     }
     return '<div class="ss-calc">' +
       '<div class="ss-calc-h">🧮 Price a property</div>' +
@@ -312,6 +394,11 @@
       '</div><div id="ssCalcOut">' + out + '</div></div>';
   }
 
+  function gradeWords(g) {
+    if (!g || g.failed) return '';
+    if (g.none) return ' · too short to read a grade';
+    return ' · ' + (g.pct >= STEEP ? '⚠️ steep, ' : '') + 'about ' + g.pct + '% grade (' + g.rise + ' ft over ' + g.run + ' ft)';
+  }
   function propHtml(p) {
     const lines = BANDS.map(([b, label]) => {
       const x = p.bands[b];
@@ -319,10 +406,8 @@
       return '<div class="ss-pline"><span>' + label + '</span><span>' + x.visits + '× · ' + (x.minutes != null ? Math.round(x.minutes) + ' min' : 'no times') +
         (x.cents != null ? ' · ' + money(x.cents) : '') + '</span></div>';
     }).join('');
-    const g = p.accountId ? grades[p.accountId] : null;
     const map = p.area ? '🗺️ ' + Math.round(p.area.plow).toLocaleString() + ' sq ft plow' + (p.area.shovel ? ' · ' + Math.round(p.area.shovel).toLocaleString() + ' shovel' : '') +
-      (p.area.draft ? ' (Claude’s draft)' : '') +
-      (g && g.pct != null && !g.failed ? ' · ' + (g.pct >= STEEP ? '⚠️ steep, ' : '') + 'about ' + g.pct + '% grade' : '') : (p.accountId ? 'No property map yet' : '');
+      (p.area.draft ? ' (Claude’s draft)' : '') + gradeWords(p.accountId ? grades[p.accountId] : null) : (p.accountId ? 'No property map yet' : '');
     return '<div class="ss-prop">' +
       '<div class="ss-prop-h"><b>' + esc(p.name) + '</b>' + (p.now && p.now.totalCents ? '<span>' + money(p.now.totalCents) + ' for 2" now</span>' : p.accountId ? '' : '<span class="ss-old">not on the route now</span>') + '</div>' +
       (lines || '<div class="ss-sub">No visits yet</div>') +
@@ -350,10 +435,11 @@
       const props = properties(visits);
       const m = model(props);
       const typing = document.activeElement && /^ss(Plow|Shovel)$/.test(document.activeElement.id) ? document.activeElement.id : null;
+      const sheet = visits.filter(v => v.from === 'sheet').length, storms = visits.length - sheet;
       wrap.innerHTML =
         '<p class="ss-note">' + (visits.length
-          ? 'From ' + seasons.join(', ') + ': ' + (history ? 'last winters from your snow spreadsheet' : '') + (history && live.length ? ' and ' : '') +
-            (live.length ? 'storms closed in Job Hub' : '') + '. Every storm closed from now on adds to it by itself.'
+          ? 'From ' + seasons.join(', ') + ': ' + [sheet ? sheet + ' visits from your snow spreadsheet' : '', storms ? storms + ' from storms closed in Job Hub' : ''].filter(Boolean).join(' and ') +
+            '. Every storm closed from now on adds to it by itself.'
           : 'Nothing yet. Every storm closed in Job Hub adds to this by itself.') +
           (visits.some(v => v.copied) ? ' Minutes on days the sheet repeats an earlier day’s word for word are left out of the times.' : '') + '</p>' +
         bandTiles(bb) +
@@ -383,9 +469,13 @@
 
   let timer = null;
   const soon = () => { clearTimeout(timer); timer = setTimeout(render, 600); };
-  document.addEventListener('yd-auth', soon);
+  document.addEventListener('yd-auth', () => {
+    // A sign-out forgets everything read for whoever was signed in.
+    if (!(window.YDAuth && YDAuth.user)) { history = null; historyTried = false; live = []; liveAt = 0; grades = {}; calc = { plow: '', shovel: '' }; }
+    soon();
+  });
   document.addEventListener('yd-snow-accounts', soon);
   document.addEventListener('yd-billing-changed', () => { liveAt = 0; soon(); });
 
-  window.YDSnowStats = { render: render, matchAccount: matchAccount, model: model, byBand: byBand, gradeOf: gradeOf, _visits: allVisits };
+  window.YDSnowStats = { render: render, matchAccount: matchAccount, model: model, byBand: byBand, gradeOf: gradeOf, minutesFor: minutesFor, _visits: allVisits };
 })();

@@ -6594,3 +6594,6 @@ html[data-bids-page] #panel-boards .section-head { display: none; }
 .ss-prop-h .ss-old { font-style:italic; }
 .ss-pline { display:flex; justify-content:space-between; gap:8px; font-size:13.5px; }
 .ss-pline span:last-child { text-align:right; }
+.ss-near { font-size:13.5px; margin:0 0 8px; padding:8px 10px; border-radius:8px; background:var(--st-info-soft, rgba(102,65,143,.08)); }
+.ss-rough strong { opacity:.8; }
+.ss-calc-row .ss-sub { display:inline; }
