@@ -69,7 +69,8 @@ ASK_MISSING = (
     "in the same line, and at most one such thing. Never ask for anything they already gave, anything on file, or "
     "anything the work doesn't need. Ask none of this of a customer writing about work already booked, under way "
     "or done. When no ON FILE line is given, Job Hub's records weren't looked at: ask only when they are plainly "
-    "new, writing for the first time about work they want, never when they may already be a customer.")
+    "new, writing for the first time about work they want, never when they may already be a customer. When nothing "
+    "is missing, say nothing about it: don't tell them what you already have (their address, their number).")
 
 
 def on_file(street="", city="", address="", phone=""):
