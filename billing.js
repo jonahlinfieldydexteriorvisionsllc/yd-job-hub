@@ -259,6 +259,7 @@
         else delete abandoned[c.id];
       });
       render();
+      document.dispatchEvent(new CustomEvent('yd-billing-changed'));
     });
   }
 
@@ -957,7 +958,27 @@
       'the best is flagged — worth a look at the rate, not necessarily worth dropping.</div>';
   };
 
-  window.YDBilling = { storms: () => storms, render, seasonByAccount, fixVisit, fixedWords, saltGroups };
+  // Every visit on every closed storm's bill, flat, for the Snow numbers
+  // (snowstats.js): what each took and what it was billed. Read only.
+  async function visits() {
+    const ids = Object.keys(storms);
+    await Promise.all(ids.map(billingFor));
+    const out = [];
+    ids.forEach(id => {
+      const b = billingCache[id], s = storms[id];
+      if (!b || !s || !Array.isArray(b.lines)) return;
+      const d = stormStart(s);
+      const date = d.getTime() ? d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') : '';
+      b.lines.forEach(l => out.push({
+        stormId: id, date: date, season: seasonOf(s), crew: s.crewSize || null, accountId: l.accountId, pass: l.pass || 1,
+        minutes: count(l.minutes), inches: l.inches == null ? null : count(l.inches),
+        saltLbs: l.saltLbs == null ? null : count(l.saltLbs), cents: count(l.totalCents),
+      }));
+    });
+    return out;
+  }
+
+  window.YDBilling = { storms: () => storms, render, seasonByAccount, fixVisit, fixedWords, saltGroups, visits };
 
   // Dropped on sign-out (the page does not reload), so the next person on the
   // same device neither inherits these figures nor misses a fresh watch.

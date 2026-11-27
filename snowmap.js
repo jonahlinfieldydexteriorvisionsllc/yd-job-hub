@@ -522,5 +522,5 @@
   }
 
   window.smOpen = function (id, edit) { open(id, edit); };
-  window.YDSnowMap = { open: open, cardLine: cardLine, draftAllLine: draftAllLine, summary: summary, hazards: hazards, sqFt: sqFt, feet: feet, KINDS: KINDS };
+  window.YDSnowMap = { open: open, cardLine: cardLine, draftAllLine: draftAllLine, summary: summary, hazards: hazards, sqFt: sqFt, feet: feet, KINDS: KINDS, marksOf: marksOf };
 })();

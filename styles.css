@@ -6568,3 +6568,29 @@ html[data-bids-page] #panel-boards .section-head { display: none; }
 .jp-move-job b { font-size:15px; overflow-wrap:anywhere; }
 .jp-move-job span { font-size:12.5px; opacity:.8; overflow-wrap:anywhere; }
 .jp-move-more { font-size:13px; opacity:.8; margin:8px 4px; }
+/* Snow numbers & quoting (snowstats.js): tiles by depth, the calculator, a card per property. */
+.ss-note { font-size:13px; color:var(--muted); margin:0 0 12px; }
+.ss-tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-bottom:14px; }
+.ss-tile { border:1px solid var(--border); border-radius:10px; padding:10px 12px; background:var(--surface); min-width:0; }
+.ss-tile-h { font-weight:700; font-size:13px; }
+.ss-big { font-size:22px; font-weight:800; margin-top:4px; }
+.ss-sub { font-size:12.5px; color:var(--muted); overflow-wrap:anywhere; }
+.ss-line { font-size:13.5px; margin-top:2px; }
+.ss-calc { border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:16px; background:var(--surface); }
+.ss-calc-h { font-weight:700; margin-bottom:8px; }
+.ss-calc-in { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:8px; }
+.ss-calc-in label { display:flex; flex-direction:column; gap:4px; font-size:13px; flex:1 1 140px; min-width:0; }
+.ss-calc-in input { min-height:44px; font-size:16px; }
+.ss-calc-out { display:flex; flex-direction:column; gap:6px; margin-bottom:8px; }
+.ss-calc-row { display:flex; flex-wrap:wrap; gap:4px 10px; font-size:14px; }
+.ss-calc-row b { min-width:64px; }
+.ss-calc-row span { flex:1 1 200px; min-width:0; }
+.ss-h { font-weight:700; margin:4px 0 8px; }
+.ss-props { display:grid; grid-template-columns:repeat(auto-fill, minmax(250px, 1fr)); gap:10px; }
+.ss-prop { border:1px solid var(--border); border-radius:10px; padding:10px 12px; background:var(--surface); min-width:0; display:flex; flex-direction:column; gap:4px; }
+.ss-prop-h { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 8px; }
+.ss-prop-h b { overflow-wrap:anywhere; min-width:0; }
+.ss-prop-h span { font-size:13px; color:var(--muted); }
+.ss-prop-h .ss-old { font-style:italic; }
+.ss-pline { display:flex; justify-content:space-between; gap:8px; font-size:13.5px; }
+.ss-pline span:last-child { text-align:right; }
