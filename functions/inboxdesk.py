@@ -315,7 +315,7 @@ def draft(client, kind, rid, uid):
     import cards
     import leads
     db = dg._db()
-    form = None
+    form = form_mail = None
     if kind == "need":
         ref = db.collection("inboxNeeds").document(rid)
         snap = ref.get()
@@ -332,11 +332,15 @@ def draft(client, kind, rid, uid):
         c = (snap.to_dict() or {}) if snap.exists else {}
         f = c.get("fromEmail")
         if f and f.get("website"):
-            # The website's form (websiteleads.py): no email to answer, a new
-            # email to them, and the form's words in place of a thread.
+            # The website's form (websiteleads.py): Claude reads the form's
+            # words, and the reply goes inside the form email he got
+            # (websiteleads.form_thread; Jonah, 26 Nov 2026: "so i can see the
+            # website form email in the chain"), a new email to them only when
+            # that email isn't known or can't be read.
             import websiteleads
             mid, thread, to, job_id, subject = None, None, c.get("email"), None, websiteleads.SUBJECT
             form = websiteleads.form_text(c.get("website") or {})
+            form_mail = f if f.get("messageId") and f.get("threadId") else None
         elif not f or not f.get("messageId"):
             return {"error": "That lead did not come from an email."}, None
         else:
@@ -370,10 +374,17 @@ def draft(client, kind, rid, uid):
         body = ""
     if not body:
         return {"error": "Claude's answer could not be read. Try again."}, resp.usage
-    reply = leads._reply_to({"subject": subject, "threadId": thread}, mid) if mid else None
-    subject = subject or "Your job"
-    # The customer's subject is often a reply already ("Re: Re: ..." read oddly).
-    saved = cards.draft_email(to, subject if not mid or re.match(r"(?i)re:", subject) else "Re: " + subject, body, reply)
+    if form is not None:
+        import websiteleads
+        reply = websiteleads.form_thread(form_mail)
+        saved = cards.draft_email(to, reply["subject"] if reply else subject, body, reply)
+        if saved.get("draftId"):
+            saved["link"] = websiteleads.draft_link(saved, reply)
+    else:
+        reply = leads._reply_to({"subject": subject, "threadId": thread}, mid) if mid else None
+        subject = subject or "Your job"
+        # The customer's subject is often a reply already ("Re: Re: ..." read oddly).
+        saved = cards.draft_email(to, subject if not mid or re.match(r"(?i)re:", subject) else "Re: " + subject, body, reply)
     if saved.get("error"):
         return {"error": saved["error"].split(". Put the full")[0] + "."}, resp.usage
     note = {"draftId": saved.get("draftId"), "link": saved.get("link"), "at": _stamp(), "by": uid}

@@ -409,6 +409,7 @@ def draft_email(to, subject, body, reply=None):
     msg_id = (d.get("message") or {}).get("id", "")
     _mark_ours(msg_id)
     return {"ok": True, "draftId": d.get("id"), "to": to, "subject": subject,
+            "threadId": (d.get("message") or {}).get("threadId"),
             "link": dg.gmail_link("drafts?compose=" + msg_id)}
 
 

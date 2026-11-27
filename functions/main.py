@@ -1209,7 +1209,7 @@ def _inbox(request, path, headers):
     json_headers = dict(headers, **{"Content-Type": "application/json"})
     if request.method == "OPTIONS":
         return ("", 204, headers)
-    if path != "/inbox/draft":
+    if path not in ("/inbox/draft", "/inbox/form-threads"):
         return (json.dumps({"error": "unknown endpoint"}), 404, json_headers)
     if origin_blocked(request):
         return (json.dumps({"error": "origin not allowed"}), 403, json_headers)
@@ -1217,6 +1217,17 @@ def _inbox(request, path, headers):
         uid = _caller(request)
     except PermissionError as e:
         return (json.dumps({"error": str(e)}), 401, json_headers)
+    if path == "/inbox/form-threads":
+        # Website form leads from before their replies went in the form
+        # email's thread (websiteleads.rethread). The owner only; {look: true}
+        # says what it would do and changes nothing. No Claude.
+        import websiteleads
+        look = (request.get_json(silent=True) or {}).get("look") is not False
+        try:
+            return (json.dumps({"look": look, "leads": websiteleads.rethread(_db, look)}), 200, json_headers)
+        except Exception as e:                      # noqa: BLE001
+            print("form threads failed:", e)
+            return (json.dumps({"error": str(e)[:300]}), 500, json_headers)
     body = request.get_json(silent=True) or {}
     kind, rid = str(body.get("kind") or ""), str(body.get("id") or "")
     if kind not in ("need", "lead") or not rid or "/" in rid:
@@ -1742,7 +1753,8 @@ def _site(request, path):
             if nominating:
                 wl.tell_nomination(form)
                 return
-            wl.tell_by_email(done)
+            # The reply is drafted inside this email's thread (wl.reply).
+            done["mail"] = wl.tell_by_email(done)
             if done["drafting"]:
                 import leads
                 day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")

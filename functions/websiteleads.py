@@ -64,6 +64,7 @@ import digest as dg
 import leads
 
 SUBJECT = "Your request to YD Exterior Visions"
+FORM_SUBJECT_MAX = 150      # the form email's subject, so "Re: " plus it fits the 200 a subject is cut to (cards._message)
 REPLY_TIMEOUT = 60          # seconds Claude has for the reply; the lead is made either way
 
 BODY_MAX = 32 * 1024        # a full form in any alphabet is well under this
@@ -603,7 +604,13 @@ def tell_by_email(done):
     address to itself, so leads.py and inboxdesk.py pass over it (both search
     -from:me) and it can't come back in as a second lead. Reply on it goes to
     the customer. After the browser has its answer, so it never raises: the
-    lead, the card and the buzz are already done."""
+    lead, the card and the buzz are already done.
+
+    Returns where it is ({messageId, threadId, subject}), or None when it
+    didn't certainly go: the reply Claude writes goes in its thread (reply,
+    form_thread). The lead keeps it as its email (fromEmail messageId,
+    threadId, subject, link), so "Their email" opens it and "Draft a reply"
+    answers inside it too (inboxdesk.draft)."""
     import cards
     f, name = done["form"], done["rec"]["name"]
     where = "Already in Job Hub, so no new lead was made. It's on My to-dos." if done["known"] else \
@@ -611,12 +618,70 @@ def tell_by_email(done):
     how = "Reply to this email and it goes to them." if f["email"] else "No email given: call or text them."
     body = "New request from the website.\n\n%s\n\n%s %s" % (form_text(f), where, how)
     try:
-        sent = cards.send_mail(dg.OWNER_EMAIL, "Website form: %s - %s" % (name, _what(f)), body,
+        # Room left for the "Re: " of the reply: a subject cut differently
+        # from the form email's keeps the reply out of its thread.
+        sent = cards.send_mail(dg.OWNER_EMAIL, ("Website form: %s - %s" % (name, _what(f)))[:FORM_SUBJECT_MAX], body,
                                reply_to=f["email"] or None)
         if sent.get("error"):
             print("website form: email not sent for", done["leadId"], "--", sent["error"])
+            return None
     except Exception as err:        # noqa: BLE001 -- it may have gone, and the lead is safe either way
         print("website form: email may not have gone for", done["leadId"], "--", err)
+        return None
+    if not sent.get("messageId") or not sent.get("threadId"):
+        return None
+    mail = {"messageId": sent["messageId"], "threadId": sent["threadId"], "subject": sent.get("subject") or ""}
+    link = dg.gmail_link("all/" + mail["threadId"])
+    done["rec"]["fromEmail"] = dict(done["rec"].get("fromEmail") or {}, link=link, **mail)
+    try:
+        if not done["known"]:
+            dg._db().collection("customers").document(done["leadId"]).update({
+                "fromEmail.messageId": mail["messageId"], "fromEmail.threadId": mail["threadId"],
+                "fromEmail.subject": mail["subject"], "fromEmail.link": link})
+        # The card names the email ("Their email: ..."). A reply drafted next
+        # writes the card's words again with it; one that isn't still leaves this.
+        dg._db().collection("boards").document("todo").collection("cards").document("lc" + done["leadId"][2:]).update({
+            "notes": leads._card_notes(done["rec"], done["r"], {}, "website"), "updatedAt": leads._stamp()})
+    except Exception as err:        # noqa: BLE001 -- the email went; only the link to it is missing
+        print("website form: email not noted on", done["leadId"], "--", err)
+    return mail
+
+
+def form_thread(mail):
+    """cards.draft_email's `reply` for an answer inside the form email's
+    thread, or None (no email, or it can't be read): then the reply is a new
+    email as before. Jonah, 26 Nov 2026: "rebuild drafts you made for website
+    forms as replied to the website form they sent in so i can see the
+    website form email in the chain. set that as a rule so they always get
+    made like that in the future." Gmail keeps a draft in a thread only with
+    the thread's id, the thread's subject and the In-Reply-To + References
+    headers, all of which this gives."""
+    if not mail or not mail.get("messageId"):
+        return None
+    try:
+        reply = leads._reply_to({"subject": mail.get("subject") or "", "threadId": mail.get("threadId")},
+                                mail["messageId"])
+    except Exception as err:        # noqa: BLE001 -- a new email is still a reply
+        print("website form: its email not read --", err)
+        return None
+    if not reply or not reply.get("threadId") or not reply.get("inReplyTo"):
+        return None
+    return dict(reply, subject=re_subject(reply.get("subject") or mail.get("subject") or ""))
+
+
+def re_subject(subject):
+    """The reply's subject: the thread's with one "Re: " in front."""
+    subject = str(subject or "").strip()
+    return subject if re.match(r"(?i)re:", subject) else ("Re: " + subject if subject else SUBJECT)
+
+
+def draft_link(saved, thread):
+    """Where "Open the reply draft" goes: a draft Gmail really put inside the
+    form's thread opens with the thread, the form email above the reply open
+    to edit, which is the point; any other opens the draft itself."""
+    if thread and thread.get("threadId") and saved.get("threadId") == thread["threadId"]:
+        return dg.gmail_link("all/" + thread["threadId"])
+    return saved.get("link")
 
 
 _uncounted = [0]
@@ -724,9 +789,12 @@ def reply(claude, done, spent=None):
         # here would let anyone aim his email at a stranger.
         plow = leads._no_plow(db, got, m, f["fname"])
         words = plow["body"] if plow else str(got.get("reply") or "").strip()
-        saved = cards.draft_email(f["email"], SUBJECT, words) if words else {"error": "no reply written"}
+        # In the thread of the form email he got (tell_by_email), so he sees
+        # what they sent right above it; a new email only when that isn't there.
+        thread = form_thread(done.get("mail"))
+        saved = cards.draft_email(f["email"], thread["subject"] if thread else SUBJECT, words, thread)             if words else {"error": "no reply written"}
         if saved.get("draftId"):
-            draft = {"draftId": saved["draftId"], "link": saved.get("link"), "at": leads._stamp()}
+            draft = {"draftId": saved["draftId"], "link": draft_link(saved, thread), "at": leads._stamp()}
             patch["fromEmail.draft"] = draft
             db.collection("boards").document("todo").collection("cards").document("lc" + lead_id[2:]).update({
                 "notes": leads._card_notes(rec, r, draft, "website"), "updatedAt": leads._stamp()})
@@ -736,6 +804,205 @@ def reply(claude, done, spent=None):
             ref.update(patch)
     except Exception as err:        # noqa: BLE001 -- "Draft a reply" on the lead does the same
         print("website form: reply failed for", lead_id, "--", err)
+
+
+# The forms from before 26 Nov 2026, whose replies were drafted as new emails:
+# each lead is given its form email (found in his mailbox: from him to him,
+# "Website form: ..." with the customer as Reply-To, within FIND_DAYS of the
+# lead) and a reply draft still waiting is moved into that thread, his words
+# and any changes he made kept as they are. One he already answered himself
+# is left alone: a second reply under his own would only confuse. POST
+# /inbox/form-threads (the owner), {look: true} first to see what it would do.
+
+# The form email goes out seconds after its lead is saved (main._site); a
+# few minutes either side allows for clocks and a slow Gmail, and keeps a
+# second form from the same person (an hour or a day later) out.
+FIND_BEFORE_MIN = 5
+FIND_AFTER_MIN = 30
+GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
+
+
+def find_form_mail(c, taken=()):
+    """The form email of lead `c` as {messageId, threadId, subject}, or None.
+    Ids in `taken` are other leads' form emails, never this one's."""
+    import datetime
+    import email.utils
+    import followup
+    try:
+        at = datetime.datetime.fromisoformat(str(c.get("addedAt") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=datetime.timezone.utc)
+    lo = at - datetime.timedelta(minutes=FIND_BEFORE_MIN)
+    hi = at + datetime.timedelta(minutes=FIND_AFTER_MIN)
+    q = 'from:me to:me subject:"Website form" after:%d before:%d' % (lo.timestamp(), hi.timestamp() + 1)
+    address = str(c.get("email") or "").strip().lower()
+    head = ("Website form: %s - " % (c.get("name") or "")).lower()
+    best = None
+    for m in followup._gmail("/messages", {"q": q, "maxResults": 25}).get("messages") or []:
+        if m.get("id") in taken:
+            continue
+        full = followup._gmail("/messages/" + m["id"], {"format": "metadata", "metadataHeaders": ["Subject", "Reply-To"]})
+        subject = followup._header(full, "Subject")
+        # Only the plain kind: "(spam)", "(not in Job Hub)" ones never made a lead.
+        if not subject.lower().startswith("website form: "):
+            continue
+        sent_at = int(full.get("internalDate") or 0) / 1000
+        if not lo.timestamp() <= sent_at <= hi.timestamp():
+            continue
+        reply_to = email.utils.parseaddr(followup._header(full, "Reply-To"))[1].strip().lower()
+        if not (address and reply_to == address) and not (not address and subject.lower().startswith(head)):
+            continue
+        off = abs(sent_at - at.timestamp())
+        if best is None or off < best[0]:
+            best = (off, {"messageId": m["id"], "threadId": full.get("threadId") or m.get("threadId"), "subject": subject})
+    return best[1] if best else None
+
+
+def answered_by_hand(mail):
+    """Whether he has written in the form's thread himself (the form email is
+    from him too, so it doesn't count, and neither does a draft)."""
+    import followup
+    t = followup._gmail("/threads/" + mail["threadId"], {"format": "metadata", "metadataHeaders": ["Subject"]})
+    return any(x.get("id") != mail["messageId"] and "SENT" in (x.get("labelIds") or [])
+               and "DRAFT" not in (x.get("labelIds") or [])
+               # Gmail can put two of his own form emails in one thread: not an answer.
+               and not followup._header(x, "Subject").lower().startswith("website form")
+               for x in t.get("messages") or [])
+
+
+def move_draft(draft_id, thread):
+    """Draft `draft_id` moved into `thread` (form_thread's): the same email,
+    with the thread's subject and headers, then the old one deleted. Returns
+    {draftId, messageId}, {gone} (sent or deleted since), {already} or {error}
+    -- on any error the old draft is still there."""
+    import base64
+    import email
+    import email.policy
+    import requests
+    import cards
+    auth = {"Authorization": "Bearer " + dg._gmail_access_token(cards.GMAIL_COMPOSE)}
+    r = requests.get(GMAIL + "/drafts/" + draft_id, headers=auth, params={"format": "raw"}, timeout=30)
+    if r.status_code == 404:
+        return {"gone": True}
+    if r.status_code >= 300:
+        return {"error": "the draft could not be read (%d)" % r.status_code}
+    old = r.json().get("message") or {}
+    if old.get("threadId") == thread["threadId"]:
+        return {"already": True}
+    raw = str(old.get("raw") or "")
+    msg = email.message_from_bytes(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)), policy=email.policy.default)
+    for h in ("Subject", "In-Reply-To", "References", "Message-ID", "Date"):
+        del msg[h]
+    msg["Subject"] = thread["subject"]
+    msg["In-Reply-To"] = thread["inReplyTo"]
+    msg["References"] = thread.get("references") or thread["inReplyTo"]
+    made = requests.post(GMAIL + "/drafts", headers=auth, timeout=30, json={"message": {
+        "raw": base64.urlsafe_b64encode(msg.as_bytes()).decode(), "threadId": thread["threadId"]}})
+    if made.status_code >= 300:
+        return {"error": "Gmail would not save the copy (%d)" % made.status_code}
+    new = made.json()
+    new_msg = new.get("message") or {}
+    if new_msg.get("threadId") != thread["threadId"]:
+        # Gmail put it in a thread of its own: that copy goes, the old one stays.
+        try:
+            requests.delete(GMAIL + "/drafts/" + str(new.get("id")), headers=auth, timeout=30)
+        except Exception as err:    # noqa: BLE001 -- the old one is untouched either way
+            print("website form: stray copy", new.get("id"), "not deleted --", err)
+        return {"error": "Gmail would not put it in the form's thread"}
+    cards._mark_ours(new_msg.get("id"))
+    try:
+        gone = requests.delete(GMAIL + "/drafts/" + draft_id, headers=auth, timeout=30).status_code
+    except Exception as err:        # noqa: BLE001 -- the copy is made; the old one may still be there
+        print("website form: old draft", draft_id, "not deleted --", err)
+        gone = 0
+    left = not (200 <= gone < 300 or gone == 404)
+    if left:
+        print("website form: old draft", draft_id, "not deleted --", gone)
+    return {"draftId": new.get("id"), "messageId": new_msg.get("id"), "threadId": new_msg.get("threadId"),
+            "oldLeft": left}
+
+
+def rethread(db, look=True):
+    """Every website lead given its form email, and its waiting reply moved
+    into that thread. `look`: only say what would be done. A list of
+    {lead, name, mail, draft} saying what was (or would be) done."""
+    out = []
+    snaps = [x for x in db.collection("customers").where("source", "==", "website").stream()
+             if ((x.to_dict() or {}).get("fromEmail") or {}).get("website")]
+    taken = {((x.to_dict() or {}).get("fromEmail") or {}).get("messageId") for x in snaps} - {None, ""}
+    for snap in snaps:
+        c = snap.to_dict() or {}
+        f = c.get("fromEmail") or {}
+        row = {"lead": snap.id, "name": c.get("name") or "", "mail": "", "draft": ""}
+        out.append(row)
+        try:
+            had = bool(f.get("threadId") and f.get("messageId"))
+            mail = {k: f[k] for k in ("messageId", "threadId", "subject")} if had else find_form_mail(c, taken)
+            if not mail:
+                row["mail"] = "not found"
+                row["draft"] = "left: no form email to put it under" if (f.get("draft") or {}).get("draftId") else "none"
+                continue
+            row["mail"] = "had it" if had else "found"
+            taken.add(mail["messageId"])
+            patch = {}
+            if not had:
+                patch.update({"fromEmail.messageId": mail["messageId"], "fromEmail.threadId": mail["threadId"],
+                              "fromEmail.subject": mail["subject"],
+                              "fromEmail.link": dg.gmail_link("all/" + mail["threadId"])})
+            d = f.get("draft") or {}
+            if not d.get("draftId"):
+                row["draft"] = "none"
+            elif answered_by_hand(mail):
+                row["draft"] = "left: you answered them yourself in the form's thread"
+            else:
+                thread = form_thread(mail)
+                if not thread:
+                    row["draft"] = "left: the form email could not be read"
+                elif look:
+                    row["draft"] = "would move into the form's thread"
+                else:
+                    got = move_draft(d["draftId"], thread)
+                    if got.get("gone"):
+                        row["draft"] = "none: sent or deleted already"
+                    elif got.get("already"):
+                        row["draft"] = "already in the form's thread"
+                    elif got.get("error"):
+                        row["draft"] = "left: " + got["error"]
+                    else:
+                        # The old draft is gone now: the lead points at the
+                        # new one before anything else can go wrong.
+                        link = draft_link(got, thread)
+                        patch["fromEmail.draft"] = {"draftId": got["draftId"], "link": link, "at": leads._stamp(),
+                                                    "movedFrom": d["draftId"]}
+                        snap.reference.update(patch)
+                        patch = {}
+                        row["draft"] = "moved into the form's thread" + (
+                            " (old copy still in Drafts)" if got.get("oldLeft") else "")
+                        try:
+                            _card_link(db, snap.id, link, dg.gmail_link("all/" + mail["threadId"]))
+                        except Exception as err:    # noqa: BLE001 -- the lead has the link
+                            print("website form: card not updated for", snap.id, "--", err)
+            if patch and not look:
+                snap.reference.update(patch)
+        except Exception as err:    # noqa: BLE001 -- one lead's trouble doesn't stop the rest
+            print("website form: rethread failed for", snap.id, "--", err)
+            row["draft"] = row["draft"] or "left: " + str(err)[:120]
+    return out
+
+
+def _card_link(db, lead_id, draft, mail):
+    """The lead's card points at the moved draft, and names the form email."""
+    ref = db.collection("boards").document("todo").collection("cards").document("lc" + lead_id[2:])
+    snap = ref.get()
+    if not snap.exists:
+        return
+    notes = str((snap.to_dict() or {}).get("notes") or "")
+    notes = re.sub(r"Your reply is in Gmail Drafts: \S+", lambda m: "Your reply is in Gmail Drafts: " + draft, notes)
+    if "Their email:" not in notes:
+        notes += "\nTheir email: " + mail
+    ref.update({"notes": notes[:5000], "updatedAt": leads._stamp()})
 
 
 # A YD Gives Back nomination (Jonah, 5 Nov 2026: "the nominate someone page needs
