@@ -3231,7 +3231,13 @@
     // card already has stays, so saving never drops it.
     const priv = board.ownerOnly === true;
     const sharedWith = new Set((board.visibleTo || []).concat(board.editors || []));
-    const crew = crewPeople().filter(p => !priv || sharedWith.has(p.uid) || chosen.has(p.uid));
+    // Nobody is put on a wish: it is a thing for Claude to build (Jonah, 26
+    // Nov 2026: "adding a card on the job hub wishes doesnt need a section
+    // for selecting who is on it"). With no people and no kinds the whole
+    // group goes; a wish that has people from before keeps them, since an
+    // untouched box is never written back (saveCard's `same('who')`).
+    const crew = board.id === WISHES ? []
+      : crewPeople().filter(p => !priv || sharedWith.has(p.uid) || chosen.has(p.uid));
     const labelList = (board.labels || []).filter(l => !priv || l.id !== CREW_LABEL.id || labelsOn.has(l.id));
     // What it is: one of this board's own kinds (remind.js boardKinds), and
     // no such box at all on a board with none -- To buy, the wish list. A
