@@ -1675,6 +1675,16 @@ def _store_lists_waiting():
 # shouldn't wait on them. The form only looks at the status.
 
 
+def _spam_filed(ok, sent):
+    """The visitor's answer first, then the spam form's email moved into its
+    Gmail label (websiteleads.file_spam), which a seller has no need to wait for."""
+    import websiteleads as wl
+    try:
+        yield ok
+    finally:                                        # also when the visitor has left
+        wl.file_spam(sent)
+
+
 def _site(request, path):
     import websiteleads as wl
     origin = request.headers.get("Origin", "")
@@ -1697,8 +1707,9 @@ def _site(request, path):
     if wl.is_bot(body):
         # A robot learns nothing from the answer; a real person whose autofill
         # filled that box has to be told if it didn't reach him.
-        if not form or wl.just_email(_db, form, wl.MAYBE_SPAM, " (may be spam)", robot=True):
-            return (ok, 200, json_headers)
+        filed = []
+        if not form or wl.just_email(_db, form, wl.MAYBE_SPAM, " (may be spam)", robot=True, sent=filed):
+            return (_spam_filed(ok, filed), 200, json_headers)
         return (json.dumps({"error": "too many"}), 429, json_headers)
     if not form:
         return (json.dumps({"error": "a name and a way to reach you are needed"}), 400, json_headers)
@@ -1715,8 +1726,9 @@ def _site(request, path):
         judged, why = wl.selling(_claude, form, pitch, lambda usage: _record_spend(day, "leads", usage, leads.MODEL))
         print("website form: flagged as a pitch (%s); Claude: %s, %s" % ("; ".join(pitch), judged, why))
         if judged is True:
-            if wl.just_email(_db, form, wl.pitch_why(pitch, why), " (spam)", robot=True):
-                return (ok, 200, json_headers)
+            filed = []
+            if wl.just_email(_db, form, wl.pitch_why(pitch, why), " (spam)", robot=True, sent=filed):
+                return (_spam_filed(ok, filed), 200, json_headers)
             return (json.dumps({"error": "too many"}), 429, json_headers)
     # Every way a form can't go in below still tries his inbox first, and the
     # visitor only sees the failure, with the phone number, if that fails too.

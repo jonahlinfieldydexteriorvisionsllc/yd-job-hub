@@ -35,6 +35,11 @@ scheduler's proof, so everything in it is a stranger's data:
     2026: "ive already gotten two spam leads" (one selling Google rankings, one
     a lookup tool), then "I want to make sure that this doesnt prevent actual
     customers". The hidden box only stops robots.
+  - Every spam form's email (the hidden box's and a pitch's) moves itself out
+    of his inbox into the Gmail label SPAM_LABEL (file_spam), each saying why
+    it was taken for spam. Jonah, 27 Nov 2026: "i want a folder in my email
+    that spam fill outs auto sort to so i can go through them and we can learn
+    from them". A pitch that got through as a lead goes there by hand.
 TODO (when Jonah's Cloudflare account exists): Cloudflare's spam check,
 Turnstile. Its site key goes in the form, its secret in this service's
 variables (never in this public repo), and _site checks the token first.
@@ -170,6 +175,29 @@ STRONG = (
          r"|(digital|social media|online|internet) marketing|marketing (agency|services|campaign|strategy|firm)"
          r"|social media (management|manager for your)|(improve|boost|grow|strengthen|build) your online presence"
          r"|(improve|redesign|upgrade|refresh) your (website|site)\b")),
+    # Sellers who build the site before they ask (Jonah, 27 Nov 2026, after two
+    # came in as leads: "it can be tightened to catch i built you a website
+    # pitches"). The rule above only knew "I build websites". A bare "site"
+    # counts only as theirs ("redesigned your site") or made for them ("a new
+    # site for your business"), and a website made for anyone else ("for our
+    # church", "for the HOA", "for a client") is a customer's: so are "a site
+    # plan", "a site visit" and "your website demo photos".
+    (4, "it says it already made you a website",
+     _rx(r"(\b(i|we|i'?ve|we'?ve|i have|we have)( just| already| went ahead and)?|(^|[.!?\n]\s*)(just )?)"
+         r" ?(built|made|created|designed|put together|mocked up|whipped up|coded|developed|redesigned|rebuilt|set up)"
+         r" (you |for you )?((a |an |your )?(\w+ ){0,3}?(web ?site|landing page|home ?page|web ?page)\b"
+         r"(?! for (?!(you|your|yd)\b))|your (new )?site\b|(a |an )?(\w+ ){0,3}?site for (you|your|yd)\b)"
+         r"|\b(built|made|created|designed|coded|mocked up) you (a|an) (new |quick |free |modern |better )?"
+         r"(one|site|web ?site|home ?page|landing page)\b"
+         r"|\b(liberty|freedom) of (building|making|creating|designing|redesigning|mocking up) (you )?(a |an |your )?"
+         r"(new )?(web ?site|site|home ?page|landing page)\b"
+         r"|\bredesign of your (web ?site|site|home ?page)\b"
+         r"|\b(web ?site|site|home ?page|landing page) (that |which )?(i|we|i'?ve|we'?ve)( just| already)?"
+         r" (built|made|created|designed|put together|mocked up) for (you|your|yd)\b"
+         r"|should (i|we) (set|put|make) (this|it) (up |live )?as your (new )?(web ?site|site)\b"
+         r"|\b(your|a) new (web ?site|site) (is|would be|could be) (ready|live|up|done)\b"
+         r"|\bdemo (web ?site|site)\b|\b(a|the|this) (new )?(web ?site|site) (mock-?up|preview|demo)\b"
+         r"|\b(preview|mock-?up|demo|draft) (of|for) (your|a) (new )?(web ?site|site|home ?page|landing page)\b")),
     (4, "it sells backlinks or guest posts", _rx(r"\bbacklinks?\b|guest posts?\b|domain authority|\bhigh da\b")),
     (4, "it sells payment processing or financing for your customers",
      _rx(r"get(ting)? your customers approved|approve more (of )?your customers|credit (declines?|turndowns?)"
@@ -232,9 +260,13 @@ WEAK = (
 )
 # Links a customer sends: photos, a listing, a picture of what they like.
 LINK = _rx(r"https?://[^\s<>()]+|\bwww\.[^\s<>()]+|\b[a-z0-9-]+\.(com|net|io|co|org|ly|biz|info)/[^\s<>()]*")
+# A copy of his own site on someone else's address ("yd-exterior-visions-demo.
+# someone.dev"): only a seller makes one. His real site is left out.
+COPY_LINK = _rx(r"yd-?exterior|ydexterior|yard-?dudes|yarddudes")
+OUR_HOSTS = ("ydexteriorvisions.com", "www.ydexteriorvisions.com")
 THEIR_LINK = _rx(r"photos\.app\.goo\.gl|photos\.google|drive\.google|maps\.app\.goo\.gl|goo\.gl/maps|google\.com/maps"
                r"|icloud\.com|dropbox|zillow|redfin|realtor\.com|imgur|pinterest|pin\.it|instagram|facebook|nextdoor"
-               r"|homedepot|menards|lowes")
+               r"|homedepot|menards|lowes|business\.site|g\.page|share\.google")
 # Words in sellers' addresses. Not solutions, ventures, growth, consulting or capital:
 # those turned up in real-looking requests from property managers and small firms.
 SALES_EMAIL = _rx(r"seo|marketing|leads|digital|agency|outreach|website|webdesign|funding|branding")
@@ -290,8 +322,10 @@ def pitch(f):
     if not text.strip() or about_their_place(text):
         return []
     strong = [(n, why) for n, why, rule in STRONG if rule.search(text)]
-    signs = strong + [(n, why) for n, why, rule in WEAK if rule.search(text)]
     links = {x.rstrip(".,!?;:").lower() for x in (m.group(0) for m in LINK.finditer(text)) if not THEIR_LINK.search(x)}
+    if any(COPY_LINK.search(_link_host(x)) and _link_host(x) not in OUR_HOSTS for x in links):
+        strong.append((4, "it links to a copy of your website on someone else's address"))
+    signs = strong + [(n, why) for n, why, rule in WEAK if rule.search(text)]
     if links:
         signs.append((2, "it has web links") if len(links) > 1 else (1, "it has a web link"))
     if SALES_EMAIL.search(f.get("email") or ""):
@@ -303,6 +337,12 @@ def pitch(f):
     if not strong or sum(n for n, _w in signs) < SPAM_AT:
         return []
     return [w for _n, w in sorted(signs, key=lambda s: -s[0])]
+
+
+def _link_host(link):
+    """The address part of a link, "www.x.com" from "https://me@www.x.com:80/a?b"."""
+    rest = re.split(r"[/?#]", re.sub(r"^https?://", "", link), 1)[0]
+    return rest.rsplit("@", 1)[-1].split(":", 1)[0]
 
 
 def pitch_why(reasons, judged=""):
@@ -722,11 +762,12 @@ def inbox_news(f):
              "body": "It's in your email only, not in Job Hub. Have a look."}]
 
 
-def just_email(db, f, why, flag="", robot=False):
+def just_email(db, f, why, flag="", robot=False, sent=None):
     """A form that can't go in the usual way, sent to his inbox and nothing
     else. True only when Gmail took it: that is what lets the visitor be told
     it went, so anything less than a clear yes is False and they get the phone
-    number. Done before the browser hears anything, and it never raises."""
+    number. Done before the browser hears anything, and it never raises.
+    `sent`, a list, gets Gmail's answer ({messageId}) for file_spam."""
     import cards
     if "fname" in f:
         name = " ".join(x for x in (f.get("fname"), f.get("lname")) if x)
@@ -741,14 +782,49 @@ def just_email(db, f, why, flag="", robot=False):
         print("website form: the day's inbox-only limit is reached")
         return False
     try:
-        sent = cards.send_mail(dg.OWNER_EMAIL, subject, "%s\n\n%s\n\n%s %s" % (head, lines, why, how), reply_to=to)
+        got = cards.send_mail(dg.OWNER_EMAIL, subject, "%s\n\n%s\n\n%s %s" % (head, lines, why, how), reply_to=to)
     except Exception as err:    # noqa: BLE001 -- it may have gone, but only a clear yes tells the visitor it did
         print("website form: inbox-only email may not have gone --", err)
         return False
-    if sent.get("error"):
-        print("website form: inbox-only email not sent --", sent["error"])
+    if got.get("error"):
+        print("website form: inbox-only email not sent --", got["error"])
         return False
+    if sent is not None:
+        sent.append(got)
     return True
+
+
+# Where spam forms go (the module note): a label like any other in Gmail, made
+# the first time if he hasn't one, and again if he deletes it.
+SPAM_LABEL = "Website form spam"
+_spam_label = [None]
+
+
+def file_spam(sent):
+    """Each email just_email sent (`sent`) moved out of his inbox into
+    SPAM_LABEL, after the visitor has their answer, still unread so the label
+    shows how many are new. Never raises: one that can't be moved stays in his
+    inbox, where it always went."""
+    mids = [m.get("messageId") for m in sent or () if isinstance(m, dict) and m.get("messageId")]
+    if not mids:
+        return
+    try:
+        import receipts
+    except Exception as err:        # noqa: BLE001 -- it's in his inbox
+        print("website form: spam email left in the inbox --", err)
+        return
+    for mid in mids:
+        for go in (1, 2):
+            try:
+                if not _spam_label[0]:
+                    _spam_label[0] = receipts._label_ids([SPAM_LABEL])[SPAM_LABEL]
+                receipts._gmail_call("POST", "/messages/%s/modify" % mid, receipts.GMAIL_MODIFY,
+                                     {"addLabelIds": [_spam_label[0]], "removeLabelIds": ["INBOX"]})
+                break
+            except Exception as err:    # noqa: BLE001 -- a deleted label's id is refused: look it up once more
+                _spam_label[0] = None
+                if go == 2:
+                    print("website form: spam email", mid, "left in the inbox --", err)
 
 
 def reply(claude, done, spent=None):
