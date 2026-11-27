@@ -1215,15 +1215,21 @@
         rows.push(line('⚠️', '<b>The post finder needs you</b>', esc(trouble), '', 'openAsks()'));
       }
     }
-    // Snow requests waiting on a quote (snowlook.js): one line, a tap opens
-    // the list on the Snow tab in driving order.
+    // Snow requests waiting on a quote (snowlook.js): the properties to view,
+    // in driving order, and the ones viewed but not quoted yet. A tap opens
+    // the list on the Snow tab.
     if (window.YDSnowLook && YDSnowLook.counts) {
       const sl = YDSnowLook.counts();
       if (sl.look || sl.noAddress) {
         any = true;
-        rows.push(line('📍', '<b>' + (sl.look ? sl.look + ' snow propert' + (sl.look === 1 ? 'y' : 'ies') + ' to look at' : sl.noAddress + ' snow request' + (sl.noAddress === 1 ? '' : 's') + ' with no address') + '</b>',
+        rows.push(line('📍', '<b>' + (sl.look ? sl.look + ' snow propert' + (sl.look === 1 ? 'y' : 'ies') + ' to view' : sl.noAddress + ' snow request' + (sl.noAddress === 1 ? '' : 's') + ' with no address') + '</b>',
           esc((sl.towns.length ? sl.towns.slice(0, 4).join(' · ') + ' — ' : '') + (sl.look ? 'in driving order' : 'add it once they say') +
             (sl.look && sl.noAddress ? ' · ' + sl.noAddress + ' with no address yet' : '')), '', 'openSnowLook()'));
+      }
+      if (sl.looked) {
+        any = true;
+        rows.push(line('🧾', '<b>' + sl.looked + ' snow propert' + (sl.looked === 1 ? 'y' : 'ies') + ' viewed — quote not sent</b>',
+          'They come off once the quote is in QuickBooks', '', 'openSnowLook()'));
       }
     }
     // Google reviews with a reply written for them (reviews.js): one line,
