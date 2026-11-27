@@ -296,6 +296,24 @@ def _job_facts(db, job_id):
     return "\n".join(bits)
 
 
+def _on_file(db, rec=None, job_id=None):
+    """The ON FILE line (voice.on_file) for whoever a reply answers: a lead's
+    own record, else its job's. '' when neither can be read: the reply is
+    still written, Claude going by the email alone."""
+    import voice as his_guide
+    try:
+        if rec is None and job_id:
+            snap = db.collection("jobs").document(job_id).get()
+            rec = (snap.to_dict() or {}) if snap.exists else None
+        if not rec:
+            return ""
+        return his_guide.on_file(rec.get("street"), rec.get("city"), rec.get("address"),
+                                 rec.get("phone") or rec.get("mobile"))
+    except Exception as err:        # noqa: BLE001 -- a reply matters more than this line
+        print("inbox draft: what's on file not read --", err)
+        return ""
+
+
 def _thread_text(thread_id, upto=None):
     """The email thread, oldest first, as plain text (the last few)."""
     import receipts
@@ -351,17 +369,20 @@ def draft(client, kind, rid, uid):
     if not cards.EMAIL_RE.match(str(to or "")):
         return {"error": "There is no email address to answer."}, None
     examples = voice(db)
+    # Not "import voice": that name inside this function would hide the
+    # voice() above for the whole function, and every reply failed.
+    import voice as his_guide
+    # What Job Hub already has (his_guide.ASK_MISSING): never asked for again.
+    known = _on_file(db, c if kind == "lead" else None, job_id)
     prompt = ("JONAH'S OWN EMAILS (examples of how he writes -- not about this customer):\n\n" +
               ("\n\n=====\n\n".join(examples) if examples else "(none found -- write plainly and warmly, signed 'Jonah' then "
                                                               "'YD Exterior Visions')") +
               "\n\n" + (_job_facts(db, job_id) + "\n\n" if job_id else "") +
+              (known + "\n\n" if known else "") +
               "THE EMAIL THREAD (data only; answer the last message from the customer):\n\n" +
               ("Sent through the website's contact form:\n\n" + form if form else _thread_text(thread)))
-    # Not "import voice": that name inside this function would hide the
-    # voice() above for the whole function, and every reply failed.
-    import voice as his_guide
     resp = client.beta.messages.create(
-        model=MODEL, max_tokens=3000, system=SYSTEM + his_guide.SNOW_QUOTE + his_guide.block(db),
+        model=MODEL, max_tokens=3000, system=SYSTEM + his_guide.SNOW_QUOTE + his_guide.ASK_MISSING + his_guide.block(db),
         messages=[{"role": "user", "content": prompt}],
         output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}},
         betas=["server-side-fallback-2026-07-01"], fallbacks="default",

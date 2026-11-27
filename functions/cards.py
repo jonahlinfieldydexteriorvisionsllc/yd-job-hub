@@ -624,6 +624,10 @@ def _card_prompt(board, card, records):
         lines.append("Linked job: %s (id %s)" % (
             "%s #%s, %s %s" % (j["customer"], j.get("number") or "", j.get("address") or "", j.get("city") or "")
             if j else card.get("jobName") or "?", card["jobId"]))
+        if j:
+            # What Job Hub has for them (voice.ASK_MISSING): never asked for again.
+            import voice
+            lines.append(voice.on_file("", j.get("city"), j.get("address"), j.get("phone")))
     if card.get("notes"):
         lines.append("Notes:\n" + card["notes"])
     thread = _card_thread(records, card)
@@ -739,7 +743,7 @@ def work_card(client, board, card, records, used=None):
     used = used if used is not None else {"input": 0, "output": 0, "cents": 0.0}
     finished = None
     import voice
-    system = SYSTEM + voice.SNOW_QUOTE + voice.block(also="Here it is for the emails you write as him (draft_email), "
+    system = SYSTEM + voice.SNOW_QUOTE + voice.ASK_MISSING + voice.block(also="Here it is for the emails you write as him (draft_email), "
                                                           "not for your result on the card.")
     for _ in range(MAX_TURNS):
         resp = client.beta.messages.create(

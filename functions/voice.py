@@ -15,10 +15,11 @@ Every prompt that writes an email as him adds block(): the follow-ups
 (care.py) and the progress update (joblog.py). What each prompt asks for --
 the facts, prices, dates, promises, the sign-off -- stays that prompt's own;
 the guide decides only how the email sounds. No guide saved, or it emptied:
-the prompts write as they did before. SNOW_QUOTE below is the one thing here
-about what an email says.
+the prompts write as they did before. SNOW_QUOTE and ASK_MISSING below are
+the only things here about what an email says.
 """
 
+import re
 import time
 
 import digest as dg
@@ -49,6 +50,43 @@ SNOW_QUOTE = (
     "question out when what they wrote already says whether they want salt, or names a kind.\n"
     "- Say what our service covers: the driveway, public walkways, the walkway to the front door, the front "
     "stoop and access to the mailbox. Ask if they have any additional areas they'd like cleared.")
+
+
+# Jonah (26 Nov 2026, wish card): "email drafts to clients should always
+# request address and phone number or other stuff like that if needed." Like
+# SNOW_QUOTE, this is what the email says, so it holds with no guide saved;
+# added after SNOW_QUOTE by the same prompts: a lead's first reply (leads.py,
+# website forms too), replies from the inbox and "Draft a reply" on a lead
+# (inboxdesk.py), and emails a card asks for (cards.py). Those that know what
+# Job Hub already has say so with on_file(), so it never asks for it again.
+ASK_MISSING = (
+    "\n\nWHAT TO ASK FOR -- to quote the work or come out, Jonah needs the street address of the job (with the "
+    "town) and a phone number. When the email answers someone asking for new work or a quote, look at what they "
+    "wrote, the rest of the thread and ON FILE (when it is given): if the address or the phone number is still "
+    "missing, ask for what is missing in one short, friendly line near the end (for example \"Could you send me "
+    "the address and a good number to reach you?\"). If the work can't be quoted without one more thing they "
+    "left out -- the town when they gave only a street, the rough size of the area, a photo of it -- ask for that "
+    "in the same line, and at most one such thing. Never ask for anything they already gave, anything on file, or "
+    "anything the work doesn't need. Ask none of this of a customer writing about work already booked, under way "
+    "or done. When no ON FILE line is given, Job Hub's records weren't looked at: ask only when they are plainly "
+    "new, writing for the first time about work they want, never when they may already be a customer.")
+
+
+def on_file(street="", city="", address="", phone=""):
+    """What Job Hub already has for the person an email answers, for
+    ASK_MISSING: whether there is an address (and its town) and a phone, never
+    the number itself."""
+    street, city, address, phone = (str(x or "").strip() for x in (street, city, address, phone))
+    # A job keeps the street in `address` and the town apart in `city`; a
+    # customer has both `street` and the whole line in `address`.
+    base = street or address
+    where = base + (", " + city if base and city and city.lower() not in base.lower() else "")
+    # A town is there when the line has a comma, a state or a ZIP in it
+    # ("12 Elm St Madison WI" has one; "12 Elm St" does not).
+    has_town = bool(city) or bool(re.search(r",|\b(WI|Wisconsin)\b|\b\d{5}\b", where))
+    return ("ON FILE FOR THEM (from Job Hub, not from the email): address: %s; phone: %s" % (
+        (where + ("" if has_town else " (no town)")) if where else "none",
+        "on file" if sum(c.isdigit() for c in phone) >= 7 else "none"))
 
 
 def guide(db=None):
