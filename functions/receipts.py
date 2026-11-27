@@ -45,6 +45,7 @@ import concurrent.futures
 import datetime
 import hashlib
 import json
+import math
 import re
 import time
 from html.parser import HTMLParser
@@ -558,6 +559,12 @@ dollars (quantity times unit price), not the unit price. qty is 0 when not shown
 printed: ton, yd, bag, ea, pallet, sq ft, gal.
 - name: what the item is, as a person would say it, with the size or colour if printed \
 ("Holland paver 6x9 charcoal", "Washed 3/4 stone"). Leave out SKU noise; item_number holds it.
+- food: true when the line is something to eat or drink -- coffee, a fountain drink, bottled water, \
+an energy or sports drink, a snack, candy, jerky, a donut or glazer, a sandwich, pizza or a meal, a bag \
+of ice for a cooler -- however the store shortens it ("FTN DRK 32OZ", "KT GLAZER", "HOT SPOT", \
+"MONSTER ENRG"). false for everything else, even with a food word in it: grass or bird seed, plant \
+food, fertilizer, pet food, ice melt or rock salt, a water heater, filter or hose, wood or rubber \
+chips, bone meal, a grill or pizza oven, a fee.
 - One thing sold as a set or kit of separately priced pieces (the store marks the lines as one set: \
 "Included in SET-...", "part of kit"): keep each piece as its own line with its own price, name each \
 as a piece of that one set ("Tailgate handle set, piece 1 of 2"), and count it as ONE thing bought in \
@@ -565,7 +572,9 @@ the summary -- never "two handles".
 - unit_price: the price of one unit as printed, in dollars; 0 when not shown.
 - tax: the sales tax in dollars, 0 if none is shown. total: what was charged in all. On an invoice \
 that shows a payment or deposit already taken off (paid by card, a prior payment), total is the \
-invoice's total before it -- what the goods and services cost -- never the balance left to pay.
+invoice's total before it -- what the goods and services cost -- never the balance left to pay. \
+On a receipt for a payment that also lists a credit taken off its invoice afterwards ("Credited total", \
+"Adjusted invoice total $0.00"), total is the amount paid, and the credit is no line of it.
 - fulfilment: "delivery" or "pickup" when the email says which, else "". delivery_date: the \
 delivery (or pickup) date, YYYY-MM-DD, or "". due_date: when an invoice must be paid, \
 YYYY-MM-DD, or "". po: a PO number or job name written on the order, exactly as printed, or "".
@@ -594,7 +603,10 @@ made or posted (not the day the email came), one line naming the card. A card's 
 personal care, a service at Jonah's own home) -- but clothing with the company's name or logo on \
 it is "business"; "business" for anything a landscaping company buys or pays for; "unsure" otherwise.
 - is_purchase: false for marketing, quotes or estimates not yet bought, statements of account, \
-failed-payment notices, and anything sent BY YD Exterior Visions to its own customers.
+failed-payment notices, and anything sent BY YD Exterior Visions to its own customers. A credit \
+note or credit memo that puts the money on the account's balance with the store ("Credit applied to \
+customer balance") is no purchase either: no money came back. One that refunds money to a card or \
+bank is doc_type refund.
 - doc_type: shipping_notice for "shipped" or "delivered" messages about an order. \
 person_payment for money the business SENT to a person — a person-to-person payment (Zelle or \
 the bank's own) from the business's bank account{BANK}. Those are paychecks to \
@@ -655,10 +667,11 @@ RECEIPT_SCHEMA = {
         "date": {"type": "string"},
         "items": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
-            "required": ["name", "item_number", "qty", "unit", "unit_price", "amount"],
+            "required": ["name", "item_number", "qty", "unit", "unit_price", "amount", "food"],
             "properties": {"name": {"type": "string"}, "item_number": {"type": "string"},
                            "qty": {"type": "number"}, "unit": {"type": "string"},
-                           "unit_price": {"type": "number"}, "amount": {"type": "number"}}}},
+                           "unit_price": {"type": "number"}, "amount": {"type": "number"},
+                           "food": {"type": "boolean"}}}},
         "fulfilment": {"type": "string", "enum": ["delivery", "pickup", ""]},
         "delivery_date": {"type": "string"},
         "due_date": {"type": "string"},
@@ -985,7 +998,7 @@ def read_receipt(client, m, bank="", part=None, note=""):
     if note:
         blocks.append({"type": "text", "text": NOTE_HEAD + note[:NOTE_MAX]})
     got, used, err = _ask(client, read_system(bank), blocks, RECEIPT_SCHEMA, "medium")
-    return _as_card_payment(_drop_account_no(got, m), m), used, err
+    return _balance_credit(_as_card_payment(_drop_account_no(got, m), m), m), used, err
 
 
 def card_payment_mail(m):
@@ -1057,6 +1070,35 @@ def _drop_account_no(got, m):
     return got
 
 
+# A store's credit note that only puts the money on the account's balance with
+# the store gives nothing back: the balance pays its next bill, and that bill
+# sends no receipt. Anthropic sends one whenever a late payment resets the
+# billing cycle ("Credit applied to customer balance", 13 Jul and 26 Nov 2026),
+# naming the same invoice as the payment's receipt -- so read as a refund it
+# made one receipt with the payment, and on 26 Nov, coming first, its -$100
+# stood for the month's $100 (and went to QuickBooks in its place). It is no
+# purchase; the payment is the receipt. Plain code as well as the read's rules:
+# a payment lost that way shows nowhere. A credit note that refunds money to a
+# card or bank is a refund, and a receipt of its own (receipt_id).
+BALANCE_CREDIT = re.compile(r"\b(credit(ed)?|applied)\s+(applied\s+)?to\s+(your\s+|the\s+)?(customer\s+|account\s+)?balance\b",
+                            re.I)
+MONEY_BACK = re.compile(r"\brefund(ed|s)?\s+(to|on)\b|\brefunded\b|\bback to your\b", re.I)
+CREDIT_NOTE = re.compile(r"\bcredit\s+(note|memo)\b", re.I)
+
+
+def _balance_credit(got, m):
+    """A credit note that only credits the account's balance (above), read
+    as no purchase, whatever the read made of it."""
+    if not got or not got.get("is_purchase"):
+        return got
+    words = " ".join([(m or {}).get("subject") or "", (m or {}).get("text") or ""])
+    if (got.get("doc_type") == "refund" or CREDIT_NOTE.search((m or {}).get("subject") or "")) \
+            and BALANCE_CREDIT.search(words) and not MONEY_BACK.search(words):
+        got["is_purchase"] = False
+        got["summary"] = ("Credit to the account balance, no money back: " + (got.get("summary") or ""))[:200]
+    return got
+
+
 def _parts_now(m, done, each_from):
     """each_pdf for an email being read -- but none on its last try when
     reading its PDFs one by one has failed before: then it is read whole, one
@@ -1107,7 +1149,7 @@ def vendor_key(vendor):
     return next((w for w in _norm(vendor).split() if w not in ("the", "a", "an")), "")
 
 
-def receipt_id(vendor, order_number, mid, part=0):
+def receipt_id(vendor, order_number, mid, part=0, refund=False):
     """The same order is the same receipt, however many emails say so. With
     no order number there is nothing to join on, so the email is the key --
     and which of its PDFs (`part`, ONE RECEIPT IN EACH PDF), when each is
@@ -1115,10 +1157,17 @@ def receipt_id(vendor, order_number, mid, part=0):
 
     The store is only the first real word of its name: one store's emails
     call it "The Home Depot", "Home Depot" and "Home Depot Pro", and an order
-    number already tells two stores' orders apart."""
+    number already tells two stores' orders apart.
+
+    Money back (`refund`) on an order is a receipt of its own, never the
+    order's: it names the order's number, and joined to it, the first of the
+    two to come stood for both -- a return on a filed order changed nothing,
+    and a refund that came first took the payment's place (26 Nov 2026)."""
     v = vendor_key(vendor)
     o = re.sub(r"[^a-z0-9]", "", (order_number or "").lower())
     key = ("%s|%s" % (v, o)) if v and o else "msg|" + mid + ("|%d" % part if part else "")
+    if refund and v and o:
+        key += "|refund"
     return "rc" + hashlib.sha1(key.encode()).hexdigest()[:20]
 
 
@@ -1137,10 +1186,16 @@ def lines_from(got):
         if not name and not c:
             continue
         qty = it.get("qty")
-        lines.append({"name": name or "Item", "itemNo": str(it.get("item_number") or "")[:60],
-                      "qty": qty if isinstance(qty, (int, float)) and qty else 0,
-                      "unit": str(it.get("unit") or "")[:20], "unitCents": _cents(it.get("unit_price")),
-                      "cents": c})
+        line = {"name": name or "Item", "itemNo": str(it.get("item_number") or "")[:60],
+                "qty": qty if isinstance(qty, (int, float)) and qty else 0,
+                "unit": str(it.get("unit") or "")[:20], "unitCents": _cents(it.get("unit_price")),
+                "cents": c}
+        # Read as something to eat or drink (Jonah, 27 Nov 2026: snacks and
+        # drinks go to Crew amenities): line_off and receipts.js lineOff.
+        # Only when true, so the lines of the other receipts stay as they were.
+        if it.get("food") is True:
+            line["food"] = True
+        lines.append(line)
     tax, total = _cents(got.get("tax")), _cents(got.get("total"))
     if total:
         gap = total - tax - sum(l["cents"] for l in lines)
@@ -1428,7 +1483,8 @@ def _save(db, m, got, jobs, extra=None, to_pay=False):
     receipt's read: one PDF of an email with a receipt in each (`part`) is
     noted on the mail as which PDF (`pdf`), so it is read again alone."""
     part = got.get("part") or {}
-    rid = receipt_id(got.get("vendor"), got.get("order_number"), m["id"], part.get("n") or 0)
+    rid = receipt_id(got.get("vendor"), got.get("order_number"), m["id"], part.get("n") or 0,
+                     got.get("doc_type") == "refund")
     ref = db.collection("receipts").document(rid)
     lines, tax, total = lines_from(got)
     mail = {"id": m["id"], "threadId": m["threadId"], "from": m["from"][:200],
@@ -1657,6 +1713,9 @@ def read_again(client, db, rid):
     # One of its emails' PDFs read alone (ONE RECEIPT IN EACH PDF) is the
     # surest read of it there is: that one first.
     bills = [x for x in mails if not SHIP_SUBJECT.search(x.get("subject") or "")]
+    # A credit note joined to its payment before credit notes had receipts of
+    # their own (BALANCE_CREDIT): the payment's email is the one to read.
+    bills = [x for x in bills if not CREDIT_NOTE.search(x.get("subject") or "")] or bills
     pick = next((x for x in bills if x.get("pdfN") or x.get("pdf")), (bills or mails)[0])
     m = _fetch(pick["id"])
     st = db.collection("settings").document("receipts").get()
@@ -1761,7 +1820,7 @@ def _split_again(client, db, ref, r, m, parts, bank, note):
     # its own: what it says is now only that PDF's.
     if ref.id in ids:
         own = next((g for g in gots if receipt_id(g.get("vendor"), g.get("order_number"), m["id"],
-                                                  g["part"]["n"]) == ref.id), None)
+                                                  g["part"]["n"], g.get("doc_type") == "refund") == ref.id), None)
         if own:
             ref.update(_read_patch(own, r))
     carry = {k: r[k] for k in ("note", "tags") if r.get(k)}
@@ -1909,6 +1968,69 @@ def _auto_place(db, r):
     return place[0], place[1]
 
 
+# Dividing a receipt by its lines, on a receipt the server files itself
+# (_file_place): its food and drink go to Crew amenities (Jonah, 9 Nov 2026,
+# and 27 Nov: "any receipts that include line items for snacks or beverages
+# should be split to crew amenities"), and lines he has taught to go elsewhere
+# go there. KEEP THE SAME as receipts.js (FOOD, NOT_FOOD, lineKey, lineOff,
+# NO_DIVIDING, LEARN_PLACES, LEARN_TWICE, splitOff): the app does this when a
+# receipt is filed anywhere else, and learns from him in
+# settings/receiptLearn.lines {key: {to, n, hand}}.
+PLACE_NAMES = dict(BILL_PLACES, amenity="Crew amenities")
+NO_DIVIDING = ("personal", "travel", "sub", "loan", "card", "aside")
+LEARN_PLACES = ("amenity", "shop", "office", "property", "llc", "equipment", "upkeep", "marketing")
+LEARN_TWICE = 2
+FOOD = re.compile(r"\b(coffee|espresso|latte|cappuccino|tea|lemonade|juice|soda|pop|cola|coke|pepsi|sprite|mtn dew|mountain dew|dr\.? ?pepper|gatorade|powerade|body ?armor|propel|vitamin ?water|red ?bull|monster|rockstar|celsius|5[- ]?hour|energy drinks?|sports drinks?|water|smartwater|dasani|aquafina|milk|chips|doritos|cheetos|fritos|takis|lay'?s|pringles|oreos?|roller grill|cheese sticks?|pretzels?|popcorn|candy|snickers|reese'?s|m ?& ?m'?s|skittles|twix|kit ?kat|gum|jerky|slim ?jim|beef sticks?|meat sticks?|granola|protein bars?|clif bars?|sandwich(es)?|burgers?|pizza|tacos?|burritos?|hot ?dogs?|donuts?|doughnuts?|glazers?|muffins?|cookies?|bagels?|breakfast|lunch|dinner|meals?|snacks?|fries|nuggets|bananas?|fruit|trail mix|peanuts|cashews|sunflower seeds|ice|string cheese|yogurt|food)\b", re.I | re.A)
+NOT_FOOD = re.compile(r"\b((grass|lawn|bird|wildflower|vegetable|garden|clover|rye|fescue|bluegrass)\s+seeds?|seed|ice ?melt\w*|melter|services?|utilit(y|ies)|bills?|fees?|barrels?|soda ash|baking soda|monster truck|scraper|chopper|shield|membrane|underlayment|heater|\w*proof\w*|softener|filters?|hose|sprayer|watering|plant|dog food|dog treats?|pet food|cat food|cat litter|fish food|fertili[sz]er|drain\w*|pipe|line|main|valve|meter|timer|feature|based|resist\w*|repell\w*|sealer|deer|weed\w*|pump|tank|wire|paint|trees?|shrubs?|bush(es)?|pop[- ]?ups?|emitters?|rivets?|amazon prime|membership|oven|peel|(?<!roller )grill|smoker|griddle|rotisserie|(wood|stone|limestone|lime|rock|clear|marble|granite|bark|cedar|rubber|mulch|trap|pea|lava|dyed|decorative|colored|playground|red|white|black|brown)\s+chips?|(bone|blood|feather|kelp|gluten|corn|fish)\s+meal)\b", re.I | re.A)
+_SIZE_WORDS = re.compile(r"\d+([./]\d+)?\s*(oz|fl|ct|pk|pack|lbs?|ml|l|gal|in|ft|qt|pt|ea|each|count|x)?\b", re.A)
+
+
+def line_key(name):
+    """A line's words without sizes, counts, prices or numbers: "RED BULL 16OZ
+    4PK" and "Red Bull 12 oz" are one thing to learn. = receipts.js lineKey."""
+    s = re.sub(r"\s", " ", str(name or "")).lower()
+    s = re.sub(r"[^a-z& ]+", " ", _SIZE_WORDS.sub(" ", s))
+    return " ".join([w for w in s.split(" ") if len(w) > 1][:6])[:60]
+
+
+def line_off(ln, learned):
+    """Where one line goes by itself, or '' to stay with the receipt: what he
+    taught first, then Claude's read of it as food or drink (`food`, store
+    shorthand and all), then the words. = receipts.js lineOff."""
+    name = str((ln or {}).get("name") or "")
+    k = (learned or {}).get(line_key(name)) or {}
+    if k.get("to") == "keep":
+        return ""
+    if k.get("to") in LEARN_PLACES and ((k["to"] == "amenity" and k.get("hand")) or (k.get("n") or 0) >= LEARN_TWICE):
+        return k["to"]
+    if (ln or {}).get("food") is True:
+        return "amenity"
+    return "amenity" if FOOD.search(name) and not NOT_FOOD.search(name) else ""
+
+
+def _lines_off(db, r, to):
+    """{place: [line numbers]} of a receipt's lines that go elsewhere than
+    `to` by themselves (line_off), or {}. Never a household's, a trip's, or
+    one filed where nothing is divided (NO_DIVIDING)."""
+    if to in NO_DIVIDING or r.get("whose") == "personal" or r.get("kind") == TRAVEL_KIND:
+        return {}
+    try:
+        learned = (db.collection("settings").document("receiptLearn").get().to_dict() or {}).get("lines") or {}
+    except Exception:       # noqa: BLE001 -- what it learned can't be read: the words still divide it
+        learned = {}
+    groups = {}
+    for i, ln in enumerate(r.get("lines") or []):
+        p = line_off(ln, learned)
+        if p and p != to:
+            groups.setdefault(p, []).append(i)
+    return groups
+
+
+def _js_round(x):
+    """Math.round, as receipts.js divides the tax: halves go up."""
+    return int(math.floor(x + 0.5))
+
+
 def _put_back_by_hand(r):
     """Whether a person took this one back to sort (⋯ -> Undo): a later email
     about it must not file it again. Undo says so on its stamp (`handBack`).
@@ -1934,18 +2056,37 @@ def _file_place(db, rid):
     if not place:
         return False
     to, name = place
-    if any(sp.get("to") == to for sp in (r.get("splits") or [])):
+    if any(sp.get("to") == to or sp.get("byRule") == "lines" for sp in (r.get("splits") or [])):
         return True
     if r.get("splits") or stages.receipt_status(r) != "tosort" or _put_back_by_hand(r):
         return False
     lines = r.get("lines") or []
     tax = int(r.get("taxCents") or 0)
-    cents = sum(int(ln.get("cents") or 0) for ln in lines) if lines else max(0, int(r.get("totalCents") or 0) - tax)
     now = dg._now().isoformat()
-    split = {"id": "sp" + _b36(int(time.time() * 1000)) + hashlib.sha1(rid.encode()).hexdigest()[:4],
-             "to": to, "name": name, "lines": list(range(len(lines))), "cents": cents, "taxCents": tax,
-             "at": now, "by": "Job Hub", "auto": True}
-    ref.update({"splits": [split], "status": "done", "updatedAt": now, "updatedBy": "",
+    stem = "sp" + _b36(int(time.time() * 1000)) + hashlib.sha1(rid.encode()).hexdigest()[:4]
+    # Its food and drink (and lines he taught to go elsewhere) split off first,
+    # as the app does when he files one (receipts.js splitOff); never a bill's
+    # (his Monthly bills say where its receipts go, whole -- fileByBill).
+    by_bill = r.get("docType") != "person_payment" and r.get("kind") not in NOT_BY_BILL \
+        and _bill_place(db, r.get("vendor")) == to
+    groups = {} if by_bill else _lines_off(db, r, to)
+    moved = [i for idxs in groups.values() for i in idxs]
+    rest = [i for i in range(len(lines)) if i not in moved]
+    splits, tax_given = [], 0
+    every = sum(int(ln.get("cents") or 0) for ln in lines)
+    for n, (p, idxs) in enumerate(sorted(groups.items())):
+        part = sum(int(lines[i].get("cents") or 0) for i in idxs)
+        # By value; the last share takes the cent left when nothing stays.
+        t = tax - tax_given if not rest and n == len(groups) - 1 else (_js_round(tax * part / every) if every else 0)
+        tax_given += t
+        splits.append({"id": "%s%d" % (stem, n), "to": p, "name": PLACE_NAMES.get(p, p), "lines": idxs,
+                       "cents": part, "taxCents": t, "at": now, "by": "Job Hub", "auto": True, "byRule": "lines"})
+    if rest or not lines:
+        cents = sum(int(lines[i].get("cents") or 0) for i in rest) if lines else \
+            max(0, int(r.get("totalCents") or 0) - tax)
+        splits.append({"id": stem, "to": to, "name": name, "lines": rest, "cents": cents,
+                       "taxCents": tax - tax_given, "at": now, "by": "Job Hub", "auto": True})
+    ref.update({"splits": splits, "status": "done", "updatedAt": now, "updatedBy": "",
                 "statusChange": {"to": "done", "at": now, "by": "", "name": "Job Hub"}})
     return True
 
@@ -2777,6 +2918,9 @@ def _pick_mail(r, floor_ms):
                   key=lambda m: m.get("at") or 0)
     good = [m for m in mail if not NOT_THE_BILL.search(m.get("subject") or "")
             and not pickup_notice(m.get("subject"))]
+    # A payment's receipt rather than a credit note joined to it (BALANCE_CREDIT);
+    # a refund's own receipt has only its credit note, and that goes.
+    good = [m for m in good if not CREDIT_NOTE.search(m.get("subject") or "")] or good
     return (good or mail or [None])[0]
 
 
@@ -2896,8 +3040,16 @@ def forward_email(db, rid, to, since_ms, again=False, cache=None):
     snap = ref.get()
     r = (snap.to_dict() or {}) if snap.exists else {}
     have = r.get("qbForward") or {}
-    if not r or have.get("ok") or r.get("photoPath") or r.get("source") == "photo":
+    if not r or r.get("photoPath") or r.get("source") == "photo":
         return None
+    if have.get("ok"):
+        # Asked for again (Send to QuickBooks), and QuickBooks got another of
+        # its emails than the one that goes (_pick_mail): a credit note in the
+        # place of the payment's receipt, 26 Nov 2026. That one goes now; the
+        # same email never twice (its receiptMail note, below).
+        pick = _pick_mail(r, since_ms or 0) if again and not have.get("byHand") else None
+        if not pick or not have.get("mid") or have.get("mid") == pick["id"]:
+            return None
     # A bill not paid yet, or not a receipt at all: not even when asked for.
     if not stages.receipt_counts(r):
         return None

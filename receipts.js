@@ -570,6 +570,10 @@
   // Never on a household's receipt (groceries stay Personal), a trip's
   // (a meal away is Travel), a subcontractor's bill or a loan payment; and
   // never when he ticks the lines himself: what he picks is what goes.
+  // The server divides a receipt it files itself (rock salt under Snow,
+  // say) the same way: FOOD, NOT_FOOD, lineKey, lineOff, NO_DIVIDING,
+  // LEARN_PLACES and LEARN_TWICE are copied in functions/receipts.py --
+  // KEEP THE SAME.
   const FOOD = /\b(coffee|espresso|latte|cappuccino|tea|lemonade|juice|soda|pop|cola|coke|pepsi|sprite|mtn dew|mountain dew|dr\.? ?pepper|gatorade|powerade|body ?armor|propel|vitamin ?water|red ?bull|monster|rockstar|celsius|5[- ]?hour|energy drinks?|sports drinks?|water|smartwater|dasani|aquafina|milk|chips|doritos|cheetos|fritos|takis|lay'?s|pringles|oreos?|roller grill|cheese sticks?|pretzels?|popcorn|candy|snickers|reese'?s|m ?& ?m'?s|skittles|twix|kit ?kat|gum|jerky|slim ?jim|beef sticks?|meat sticks?|granola|protein bars?|clif bars?|sandwich(es)?|burgers?|pizza|tacos?|burritos?|hot ?dogs?|donuts?|doughnuts?|glazers?|muffins?|cookies?|bagels?|breakfast|lunch|dinner|meals?|snacks?|fries|nuggets|bananas?|fruit|trail mix|peanuts|cashews|sunflower seeds|ice|string cheese|yogurt|food)\b/i;
   // Words that make a line something else, whatever food word is in it:
   // grass seed, ice melt, a water heater, plant food, wood chips, bone meal,
@@ -600,12 +604,18 @@
       .replace(/\d+([./]\d+)?\s*(oz|fl|ct|pk|pack|lbs?|ml|l|gal|in|ft|qt|pt|ea|each|count|x)?\b/g, ' ')
       .replace(/[^a-z& ]+/g, ' ').split(/\s+/).filter(w => w.length > 1).slice(0, 6).join(' ').slice(0, 60);
   }
-  // Where one line goes by itself, or '' to stay with the receipt.
+  // Where one line goes by itself, or '' to stay with the receipt: what he
+  // taught first, then Claude's read of the line as food or drink (`food`,
+  // on receipts read from 27 Nov 2026: a gas station's "FTN DRK 32OZ" or
+  // "HOT SPOT" that no word list knows), then the words. KEEP THE SAME as
+  // functions/receipts.py line_off, which divides the receipts the server
+  // files itself.
   function lineOff(l) {
     const name = String((l && l.name) || '');
     const k = learnedLines[lineKey(name)];
     if (k && k.to === 'keep') return '';
     if (k && LEARN_PLACES.indexOf(k.to) !== -1 && ((k.to === 'amenity' && k.hand) || (k.n || 0) >= LEARN_TWICE)) return k.to;
+    if (l && l.food === true) return 'amenity';
     return FOOD.test(name) && !NOT_FOOD.test(name) ? 'amenity' : '';
   }
   // The one place every free line goes by itself, or ''.
