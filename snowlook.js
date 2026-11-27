@@ -186,7 +186,11 @@
       if (!qs.length) return;
       const q = qs[0];
       const houses = keysOfAddress(c.street || c.address);
-      const v = { kind: 'quote', name: s(c.name), num: s(q.num), date: s(q.date), status: s(q.status), town: low(c.city), houses: houses };
+      // An address outside Wisconsin is a company's office (a facilities
+      // firm quoted for a store here), never the property: it doesn't count
+      // when telling one property of theirs from another.
+      const local = !s(c.state) || /^(wi|wisconsin)$/i.test(s(c.state));
+      const v = { kind: 'quote', name: s(c.name), num: s(q.num), date: s(q.date), status: s(q.status), town: low(c.city), houses: local ? houses : [] };
       add(ix.email, low(c.email), v);
       [c.phone, c.mobile].forEach(p => { if (phoneDigits(p).length === 10) add(ix.phone, phoneDigits(p), v); });
       nameKeys(c).forEach(k => add(ix.name, k, v));
