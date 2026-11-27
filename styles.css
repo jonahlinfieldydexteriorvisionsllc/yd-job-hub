@@ -6621,6 +6621,10 @@ html[data-bids-page] #panel-boards .section-head { display: none; }
 .sl-btns { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0 0; }
 .sl-btns .btn, .sl-maps .btn, .sl-ask .btn, .sl-addbar .btn { text-decoration:none; }
 .sl-noaddr { background:var(--surface-2); }
+.sl-seen { opacity:.7; }
+.sl-seen .sl-n { background:var(--st-done, #2f8f5b); }
+.sl-also { display:block; margin-top:2px; }
+.sl-morerow { margin-top:6px; padding-top:8px; border-top:1px dashed var(--border); }
 .sl-fold { margin:0 0 12px; border:1px solid var(--border); border-radius:8px; padding:8px 12px; }
 .sl-fold summary { cursor:pointer; font-weight:600; min-height:32px; display:flex; align-items:center; }
 .sl-done { padding:8px 0; border-top:1px solid var(--border); font-size:13.5px; overflow-wrap:anywhere; }

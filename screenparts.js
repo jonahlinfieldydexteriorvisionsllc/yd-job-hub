@@ -75,7 +75,7 @@
       watch: ['snowCountBadge', 'seasonBadge', 'snowLookBadge'],
       parts: [
         { id: 'route', icon: '🚚', name: 'Route', words: () => said('snowCountBadge') || 'The accounts' },
-        { id: 'quote', icon: '📍', name: 'To quote', words: () => said('snowLookBadge') || 'Nothing waiting' },
+        { id: 'quote', icon: '📍', name: 'To view', words: () => said('snowLookBadge') || 'Nothing waiting' },
         { id: 'storms', icon: '❄️', name: 'Storms', words: () => 'Closed & billable' },
         { id: 'season', icon: '📅', name: 'Season', words: () => said('seasonBadge') || 'By account' },
       ],
