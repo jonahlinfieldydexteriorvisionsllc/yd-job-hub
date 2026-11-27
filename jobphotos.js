@@ -297,34 +297,120 @@
   // comes in without one (numbered). Undo puts it back, number and all: a new
   // photo always takes the next after the highest, never a freed number, so
   // its old one is still free (and numbered() settles it if not).
-  window.jpMove = (id, to) => {
-    const p = photos[id];
-    if (!p || !changesJobs() || !to || to === p.jobId) return;
+  window.jpMove = (id, to) => { if (changesJobs() && to) moveMany([id], to); };
+  // Several at once (a visit's photos, from "Move to another job"): one Undo
+  // puts every one back.
+  function moveMany(ids, to) {
     const target = jobRecord(to);
     if (!target) { showToast('That job isn’t on this device'); return; }
-    const from = p.jobId, oldNum = Number.isInteger(p.num) ? p.num : null, wasOk = p.placeOk || null,
-          wasFrom = p.movedFrom || null;
-    const list = ordered(), i = list.findIndex(x => x.id === id);
-    const next = list[i + 1] || list[i - 1];
-    // "It's right" was said about its old job, so it goes with the move.
-    // Moved back where it came from, it is home again: no "moved here" left.
-    // Home again it takes back the number it had there ("photo 7" in a chat
-    // about that job still means it).
-    const home = !!(p.movedFrom && p.movedFrom.jobId === to);
-    const homeNum = home && Number.isInteger(p.movedFrom.num) ? p.movedFrom.num : null;
-    // A move settles an unsure iCloud photo: it is where someone put it now.
-    const icUnsure = !!(p.fromICloud && p.fromICloud.unsure);
-    patch(id, Object.assign({ jobId: to, num: homeNum, placeOk: null,
-                movedFrom: home ? null : { jobId: from, num: oldNum, at: new Date().toISOString(), by: myUid() } },
-                icUnsure ? { fromICloud: { unsure: false } } : {}));
-    delete photos[id];
-    if (viewing === id) { if (next) { viewing = next.id; drawViewer(); } else jpClose(); }
+    const list = ordered();
+    const undos = [];
+    ids.forEach(id => {
+      const p = photos[id];
+      if (!p || to === p.jobId) return;
+      const from = p.jobId, oldNum = Number.isInteger(p.num) ? p.num : null, wasOk = p.placeOk || null,
+            wasFrom = p.movedFrom || null;
+      // "It's right" was said about its old job, so it goes with the move.
+      // Moved back where it came from, it is home again: no "moved here" left.
+      // Home again it takes back the number it had there ("photo 7" in a chat
+      // about that job still means it).
+      const home = !!(p.movedFrom && p.movedFrom.jobId === to);
+      const homeNum = home && Number.isInteger(p.movedFrom.num) ? p.movedFrom.num : null;
+      // A move settles an unsure iCloud photo: it is where someone put it now.
+      const icUnsure = !!(p.fromICloud && p.fromICloud.unsure);
+      patch(id, Object.assign({ jobId: to, num: homeNum, placeOk: null,
+                  movedFrom: home ? null : { jobId: from, num: oldNum, at: new Date().toISOString(), by: myUid() } },
+                  icUnsure ? { fromICloud: { unsure: false } } : {}));
+      undos.push([id, Object.assign({ jobId: from, num: oldNum, placeOk: wasOk, movedFrom: wasFrom },
+                                    icUnsure ? { fromICloud: { unsure: true } } : {})]);
+      delete photos[id];
+    });
+    if (!undos.length) return;
+    moving = null;
+    // The viewer moves on to the next photo left on this job (or the one before).
+    if (viewing && ids.indexOf(viewing) > -1) {
+      const i = list.findIndex(x => x.id === viewing);
+      const left = x => x && ids.indexOf(x.id) === -1;
+      const next = list.slice(i + 1).find(left) || list.slice(0, Math.max(i, 0)).reverse().find(left);
+      if (next) { viewing = next.id; drawViewer(); } else jpClose();
+    }
     drawAll();
     if (window.YDJobView) YDJobView.draw();
     const name = String(target.customerName || 'that job').trim() || 'that job';
-    if (typeof showUndo === 'function') showUndo('Photo moved to ' + name, () => patch(id, Object.assign({ jobId: from, num: oldNum, placeOk: wasOk, movedFrom: wasFrom },
-      icUnsure ? { fromICloud: { unsure: true } } : {})), 9000);
-    else showToast('Photo moved to ' + name);
+    const words = (undos.length === 1 ? 'Photo' : undos.length + ' photos') + ' moved to ' + name;
+    if (typeof showUndo === 'function') showUndo(words, () => undos.forEach(([id, fields]) => patch(id, fields)), 9000);
+    else showToast(words);
+  }
+
+  // "Move to another job" on any photo (Jonah, 26 Nov 2026: "need to make sure
+  // swapping images from job to job is easy"): a search of every job this
+  // device has, working ones first, and a tick to take the rest of that
+  // visit's photos along (a burst of shots of one spot all land on one job).
+  let moving = null;       // { id, q, also } while the job list is open
+  const VISIT_MS = 60 * 60000;             // "the same visit": taken within an hour of it
+  const MOVE_SHOWN = 30;
+  const timeOf = p => { const t = Date.parse((p.taken && p.taken.at) || p.at || ''); return isFinite(t) ? t : null; };
+  function sameVisit(p) {
+    const t = timeOf(p);
+    if (t == null) return [];
+    return Object.keys(photos).filter(id => id !== p.id && photos[id].jobId === p.jobId)
+      .filter(id => { const u = timeOf(photos[id]); return u != null && Math.abs(u - t) <= VISIT_MS; });
+  }
+  const MOVE_RANK = { inprogress: 0, booked: 1, bid: 2, finished: 3, invoiced: 4, paid: 5, lost: 6 };
+  function moveJobs(fromJob) {
+    let all = [];
+    try { all = typeof loadAllJobs === 'function' ? loadAllJobs() : []; } catch (e) { all = []; }
+    return all.filter(j => j && j._id && j._id !== fromJob && !j.removeWhy && !j.deletedAt).map(j => {
+      const st = typeof jobStage === 'function' ? jobStage(j) : { id: 'bid' };
+      const what = typeof jobWhat === 'function' ? String(jobWhat(j) || '').trim() : '';
+      const parts = typeof jobPickParts === 'function' ? jobPickParts(j, false) : [];
+      return { id: j._id, name: String(j.customerName || '').trim() || 'Untitled job', rank: MOVE_RANK[st.id] == null ? 7 : MOVE_RANK[st.id],
+               at: String(j.lastModified || ''), sub: parts.concat(what ? [what] : []).join(' · '),
+               find: [j.customerName, j.estimateNumber, j.address, j.city, what, st.name].join(' ').toLowerCase() };
+    }).sort((a, b) => a.rank - b.rank || b.at.localeCompare(a.at) || a.name.localeCompare(b.name));
+  }
+  function moveListHtml() {
+    const p = moving && photos[moving.id];
+    if (!p) return '';
+    const words = String(moving.q || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const found = moveJobs(p.jobId).filter(j => words.every(w => j.find.indexOf(w) > -1));
+    const rows = found.slice(0, MOVE_SHOWN).map(j =>
+      '<button type="button" class="jp-move-job" onclick="jpMoveTo(\'' + safe(j.id) + '\')"><b>' + esc(j.name) + '</b>' +
+        (j.sub ? '<span>' + esc(j.sub) + '</span>' : '') + '</button>').join('');
+    return rows + (found.length > MOVE_SHOWN ? '<p class="jp-move-more">' + (found.length - MOVE_SHOWN) + ' more — type a name, number or street to find one</p>'
+      : found.length ? '' : '<p class="jp-move-more">' + (words.length ? 'No job matches that.' : 'No other jobs on this device.') + '</p>');
+  }
+  function movePanelHtml(p) {
+    const others = sameVisit(p).length;
+    return '<div class="jp-move">' +
+      '<div class="jp-move-head"><b>Move photo ' + p.num + ' to which job?</b>' +
+        '<button type="button" class="btn" onclick="jpMoveCancel()">Cancel</button></div>' +
+      '<input type="search" id="jpMoveFind" placeholder="Find a job — name, number, street" value="' + esc(moving.q || '') + '"' +
+        ' oninput="jpMoveFind(this)" autocomplete="off" enterkeyhint="search">' +
+      (others ? '<label class="jp-move-also"><input type="checkbox" onchange="jpMoveAlso(this)"' + (moving.also ? ' checked' : '') + '> ' +
+        'Also move the ' + (others === 1 ? 'other photo' : others + ' other photos') + ' taken within an hour of this one</label>' : '') +
+      '<div class="jp-move-list" id="jpMoveList">' + moveListHtml() + '</div></div>';
+  }
+  window.jpMoveOpen = id => {
+    if (!photos[id] || !changesJobs()) return;
+    moving = { id: id, q: '', also: false };
+    drawViewer();
+    const box = el('jpMoveFind');
+    // Not on a phone: the keyboard would cover the list before he has seen it.
+    if (box && !(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)) box.focus();
+  };
+  window.jpMoveFind = box => {
+    if (!moving) return;
+    moving.q = box.value;
+    const list = el('jpMoveList');
+    if (list) list.innerHTML = moveListHtml();
+  };
+  window.jpMoveAlso = box => { if (moving) moving.also = !!box.checked; };
+  window.jpMoveCancel = () => { moving = null; drawViewer(); };
+  window.jpMoveTo = to => {
+    const p = moving && photos[moving.id];
+    if (!p || !changesJobs() || !to) return;
+    moveMany([p.id].concat(moving.also ? sameVisit(p) : []), to);
   };
 
   // A file that may already be up from an earlier try: storage.rules lets a
@@ -595,6 +681,11 @@
     const canStage = !p.pending && (mine || changesJobs());
     const src = p.pending ? st.preview : (p.url || p.thumbUrl);
     const ago = p.deleteAsked ? 'Delete asked by ' + esc(p.deleteAsked.name || 'the crew') + (p.deleteAsked.at ? ' · ' + esc(when(p.deleteAsked.at)) : '') : '';
+    // The job list stays open for this photo only; a redraw while typing in
+    // its box (a teammate's photo coming in) keeps the words and the caret.
+    if (moving && (moving.id !== p.id || p.pending || !changesJobs())) moving = null;
+    const typing = document.activeElement && document.activeElement.id === 'jpMoveFind' ? document.activeElement : null;
+    const caret = typing ? [typing.selectionStart, typing.selectionEnd] : null;
     viewerEl().innerHTML =
       '<div class="jp-v-top">' +
         '<b class="jp-v-num">Photo ' + p.num + '</b>' +
@@ -616,6 +707,8 @@
           : (canStage ? '<span class="jp-v-stages">' + STAGES.map(([k, name]) =>
               '<button type="button" class="jp-v-stage' + (p.stage === k ? ' on' : '') + '" onclick="jpStage(\'' + safe(p.id) + '\', \'' + k + '\')">' + name + '</button>').join('') + '</span>' : '') +
             (ago ? '<span class="jp-v-note">' + ago + '</span>' : '') +
+            (changesJobs() && !moving
+              ? '<button type="button" class="btn jp-v-movejob" onclick="jpMoveOpen(\'' + safe(p.id) + '\')">⇄ Move to another job</button>' : '') +
             (changesJobs()
               ? '<button type="button" class="btn jp-v-del" onclick="jpDelete(\'' + safe(p.id) + '\')">Delete</button>'
               : mine ? (p.deleteAsked
@@ -623,15 +716,22 @@
                   : '<button type="button" class="btn" onclick="jpAskDelete(\'' + safe(p.id) + '\', true)">Ask Jonah to delete</button>')
               : '') +
             (p.url ? '<a class="btn" href="' + esc(p.url) + '" target="_blank" rel="noopener">Full size</a>' : '')) +
-      '</div>';
+      '</div>' +
+      (moving ? movePanelHtml(p) : '');
+    if (typing && moving) {
+      const box = el('jpMoveFind');
+      if (box) { box.focus(); try { box.setSelectionRange(caret[0], caret[1]); } catch (e) { /* a search box may refuse it */ } }
+    }
   }
   window.jpOpen = id => {
     viewing = id;
+    moving = null;
     drawViewer();
     viewerEl().classList.add('active');
   };
   window.jpClose = () => {
     viewing = null;
+    moving = null;
     const v = el('jpViewer');
     if (v) { v.classList.remove('active'); v.innerHTML = ''; }
   };
@@ -639,11 +739,14 @@
     const list = ordered();
     const i = list.findIndex(p => p.id === viewing);
     const next = list[i + dir];
-    if (next) { viewing = next.id; drawViewer(); }
+    if (next) { viewing = next.id; moving = null; drawViewer(); }
   };
   document.addEventListener('keydown', ev => {
     if (!viewing) return;
-    if (ev.key === 'Escape') { ev.stopPropagation(); jpClose(); }
+    // Esc closes the job list first; the arrows don't turn the photo while
+    // a job's name is being typed.
+    if (ev.key === 'Escape') { ev.stopPropagation(); if (moving) jpMoveCancel(); else jpClose(); }
+    else if (ev.target && /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName)) return;
     else if (ev.key === 'ArrowLeft') jpNav(-1);
     else if (ev.key === 'ArrowRight') jpNav(1);
   }, true);
