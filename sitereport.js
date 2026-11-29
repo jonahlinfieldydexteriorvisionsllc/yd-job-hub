@@ -210,6 +210,7 @@
 
   const one = x => (x >= 10 ? Math.round(x).toLocaleString() : (Math.round(x * 10) / 10).toLocaleString());
   const per100 = (hits, tries) => (tries ? one(hits / tries * 100) : '0');
+  const clicksPer100 = (hits, tries) => { const p = per100(hits, tries); return p + (p === '1' ? ' click' : ' clicks'); };
   // An average said with the right word: "1 click", "1.4 clicks".
   const avg = (x, unit) => one(x) + ' ' + (one(x) === '1' ? unit : unit + 's');
   const monthWords = (m, withYear) => {
@@ -230,23 +231,30 @@
   // the thing counted ("clicks"), for "too early".
   function verdictWords(v, names, say) {
     if (!v || !(v.need || v.needDays)) return '';
+    const lead = say.label + ': ';
     if (!v.enough) {
-      if (v.byDays) {
-        return 'Too early to tell: ' + plural(v.days || 0, 'day') + ' of ' + say.what + ' so far; it needs about ' +
-          v.needDays + ', and some to compare.';
-      }
-      return 'Too early to tell: ' + (v.total || 0).toLocaleString() + ' ' + say.what + ' so far; it needs roughly ' +
-        roughly(v.need).toLocaleString() + ' before it means anything.';
+      if (v.byDays) return lead + 'too early to tell (' + plural(v.days || 0, 'day') + ' so far; it needs about ' + v.needDays + ').';
+      return lead + 'too early to tell (' + (v.total || 0).toLocaleString() + ' so far; it needs roughly ' +
+        roughly(v.need).toLocaleString() + ' before it means anything).';
     }
-    if (!v.real || v.best == null) return 'Nothing stands out yet: the differences look like luck.';
-    const list = ix => ix.map(i => '<b>' + e(names[i]) + '</b>').join(' and ');
+    if (!v.real || v.best == null) return lead + 'nothing stands out yet; the differences look like luck.';
+    // Names in their own order (Sunday first, midnight first), "a, b and c".
+    const list = ix => {
+      const w = ix.slice().sort((a, b) => a - b).map(i => '<b>' + e(names[i]) + '</b>');
+      return w.length > 1 ? w.slice(0, -1).join(', ') + ' and ' + w[w.length - 1] : w.join('');
+    };
     const hi = v.high || [], lo = v.low || [];
+    const rest = names.map((_, i) => i).filter(i => hi.indexOf(i) === -1 && lo.indexOf(i) === -1);
     const sure = ' That looks real, not luck.';
     if (hi.length) return say.hi(list(hi)) + (lo.length ? '; ' + say.lo(list(lo)) + '.' : '. The rest are about the same.') + sure;
-    if (lo.length) return cap(say.lo(list(lo))) + '. The rest are about the same.' + sure;
+    if (lo.length) {
+      // Several low ones (the night hours) read better as where the rest are.
+      if (lo.length >= rest.length && rest.length) return say.hi(list(rest)) + ', about evenly; ' + say.lo(list(lo)) + '.' + sure;
+      return cap(say.lo(list(lo))) + '. The rest are about the same.' + sure;
+    }
     // The test says they differ, but no one of them does by itself: naming
     // the highest would claim more than that.
-    return 'The ' + (say.group || 'days') + ' differ, but no single one clearly stands out yet.';
+    return lead + 'the ' + (say.group || 'days') + ' differ, but no single one clearly stands out yet.';
   }
   const verdictLine = (v, names, say) => {
     const w = verdictWords(v, names, say);
@@ -258,14 +266,14 @@
   const standsLow = v => (v && v.real && v.low && v.low.length ? v.low[0] : null);
 
   const SAY = {
-    shown: { what: 'times shown', hi: n => 'We show up most on ' + n, lo: n => 'least on ' + n },
-    rate: { what: 'clicks', hi: n => n + ' turn the most views into clicks', lo: n => n + ' the fewest' },
-    visits: { what: 'visits', hi: n => 'Busiest for visits: ' + n, lo: n => 'quietest: ' + n },
-    acts: { what: 'forms and phone taps', hi: n => 'Most forms and phone taps: ' + n, lo: n => 'fewest: ' + n },
-    requests: { what: 'requests', hi: n => 'Most requests: ' + n, lo: n => 'fewest: ' + n },
-    hourVisits: { group: 'times of day', what: 'visits', hi: n => 'Busiest time for visits: ' + n, lo: n => 'quietest: ' + n },
-    hourActs: { group: 'times of day', what: 'forms and phone taps', hi: n => 'Most forms and phone taps come ' + n, lo: n => 'fewest ' + n },
-    hourRequests: { group: 'times of day', what: 'requests', hi: n => 'Most requests come in ' + n, lo: n => 'fewest ' + n },
+    shown: { label: 'When we show up on Google', what: 'times shown', hi: n => 'We show up most on ' + n, lo: n => 'least on ' + n },
+    rate: { label: 'Clicks for each view', what: 'clicks', hi: n => n + ' turn the most views into clicks', lo: n => n + ' the fewest' },
+    visits: { label: 'Visits', what: 'visits', hi: n => 'Busiest for visits: ' + n, lo: n => 'quietest: ' + n },
+    acts: { label: 'Forms and phone taps', what: 'forms and phone taps', hi: n => 'Most forms and phone taps: ' + n, lo: n => 'fewest: ' + n },
+    requests: { label: 'Requests for work', what: 'requests', hi: n => 'Most requests: ' + n, lo: n => 'fewest: ' + n },
+    hourVisits: { label: 'Visits', group: 'times of day', what: 'visits', hi: n => 'Busiest time for visits: ' + n, lo: n => 'quietest: ' + n },
+    hourActs: { label: 'Forms and phone taps', group: 'times of day', what: 'forms and phone taps', hi: n => 'Most forms and phone taps come ' + n, lo: n => 'fewest ' + n },
+    hourRequests: { label: 'Requests for work', group: 'times of day', what: 'requests', hi: n => 'Most requests come in ' + n, lo: n => 'fewest ' + n },
   };
 
   // A row with a bar: label, bar (longest = full), the numbers in words.
@@ -325,7 +333,7 @@
       barRows(w.map(x => ({
         label: DAY_SHORT[x.d], value: x.n ? x.views / x.n : 0, top: isTop(top, x.d),
         words: 'A day: ' + avg(x.n ? x.views / x.n : 0, 'view') + ', ' + avg(x.n ? x.clicks / x.n : 0, 'click') + ' · ' +
-          per100(x.clicks, x.views) + ' clicks per 100 views' }))) +
+          clicksPer100(x.clicks, x.views) + ' per 100 views' }))) +
       verdictLine(s.dayViews, dayNames(), SAY.shown) +
       verdictLine(s.dayRate, dayNames(), SAY.rate) +
       '<p class="sr-note">A view is a time we showed in someone’s search. Google counts its days in Pacific time, so a search late on a Sunday evening here can land on Monday.</p>';
