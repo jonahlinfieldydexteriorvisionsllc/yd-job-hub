@@ -6668,7 +6668,7 @@ html[data-night] .sr-sw.on { background:var(--brand-2); border-color:var(--brand
 .sr-spark-col.top i { opacity:1; }
 .sr-spark-col.none i { height:2px !important; background:var(--border-strong); }
 .sr-spark-col small { font-size:10px; color:var(--muted); line-height:1.2; margin-top:2px; }
-.sr-sum { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin:4px 0 6px; max-width:820px; }
+.sr-sum { display:grid; grid-template-columns:repeat(auto-fit, minmax(138px, 1fr)); gap:8px; margin:4px 0 6px; max-width:820px; }
 .sr-sum div { border:1px solid var(--border); border-radius:10px; padding:8px 10px; background:var(--surface); min-width:0; }
 .sr-sum small { display:block; font-size:12px; color:var(--muted); }
 .sr-sum b { display:block; font-size:14px; color:var(--text); overflow-wrap:anywhere; }
