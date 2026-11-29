@@ -170,6 +170,17 @@ def _stamp():
     return t.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (t.microsecond // 1000)
 
 
+def _sent_at(m):
+    """Gmail's own time on the email, as a UTC stamp; None when it has none."""
+    try:
+        ms = int(m.get("internalDate") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not ms:
+        return None
+    return datetime.datetime.fromtimestamp(ms / 1000.0, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _addr(header):
     """The bare address in a From / Reply-To header, lower case, or ''."""
     m = ADDRESS.search(str(header or ""))
@@ -535,6 +546,9 @@ def _one_lead(db, cards, conf, m, mid, who, why, got, services, known):
     rec.update(id=lead_id, source="google" if why == "google" else "email", addedAt=stamp, fromEmail={
         "messageId": mid, "threadId": m["threadId"], "subject": (m["subject"] or "")[:200], "from": who,
         "form": why == "form", "google": why == "google", "summary": r["summary"], "timing": r["timing"], "at": stamp,
+        # When they wrote (stamp is when Job Hub read it): the website's
+        # trends count requests by the hour they came in (seotrends.py).
+        "sentAt": _sent_at(m),
         "draft": None,
         "link": dg.gmail_link("all/" + (m["threadId"] or mid))})
     ref = db.collection("customers").document(lead_id)

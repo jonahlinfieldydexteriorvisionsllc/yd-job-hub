@@ -635,6 +635,26 @@ def _digest(request, path, headers):
             print("website report failed:", e)
             return (json.dumps({"error": str(e)[:300]}), 500, json_headers)
 
+    if path == "/digest/seo-trends":
+        # The website's trends (seotrends.py), the owner only: days of the
+        # week, hours, phone or computer and month by month, worked out now
+        # (Media → Website → Trends). Otherwise once a month by itself.
+        if origin_blocked(request):
+            return (json.dumps({"error": "origin not allowed"}), 403, json_headers)
+        try:
+            _caller(request)
+        except PermissionError as e:
+            return (json.dumps({"error": str(e)}), 401, json_headers)
+        import seotrends
+        try:
+            rep = seotrends.build(_db)
+            return (json.dumps({"window": rep["window"],
+                                "analytics": "off" if (rep.get("analytics") or {}).get("error") else "on"}),
+                    200, json_headers)
+        except Exception as e:                          # noqa: BLE001
+            print("website trends failed:", e)
+            return (json.dumps({"error": str(e)[:300]}), 500, json_headers)
+
     if path == "/digest/preview":
         if origin_blocked(request):
             return (json.dumps({"error": "origin not allowed"}), 403, json_headers)

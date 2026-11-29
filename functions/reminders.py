@@ -221,6 +221,9 @@ def run():
         # The website's weekly report on searches, visitors and what to
         # change next, Mondays after 7 am (seoweekly.py).
         ("website report", (), lambda: _seo_weekly(db, people, now)),
+        # The website's trends (days of the week, hours, phone or computer,
+        # month by month), once a month from the 3rd (seotrends.py).
+        ("website trends", (), lambda: _seo_trends(db, now)),
     ]
     sent = []
     for what, needs, step in steps:
@@ -254,6 +257,11 @@ def _site_check(db, people, now):
 def _seo_weekly(db, people, now):
     import seoweekly
     return seoweekly.run(db, people, now)
+
+
+def _seo_trends(db, now):
+    import seotrends
+    return seotrends.run(db, now)
 
 
 def _pay_sheet(db, people, now):
