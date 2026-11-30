@@ -24,6 +24,21 @@
 //     most likely goes is a one-tap button (and that tap teaches it too).
 // Before anything is done the box says what Add will do, with "Just a note"
 // to keep it a note to sort instead (home.js).
+//
+// Jonah (30 Nov 2026): "i want claude to be learning from the tasks i quick
+// write on the home page so it can be sorting them". The weighing above
+// needs notes that share words, and his never do: in four weeks it had ten
+// examples and offered My to-dos for nearly every note. So a note that
+// lands in Notes to sort is read by Claude (functions/notesort.py): it sees
+// each board's columns and newest cards, every note sorted before with where
+// its card is NOW (a card he moved afterwards teaches the move), and the
+// ones he took back. Sure of the board and column -- and once he has
+// sorted or okayed TRUST_AFTER notes, so it has his own say to go by -- it
+// is filed there by itself and listed under "Sorted by Claude" with Wrong
+// place and Right place; otherwise Claude's pick is the one-tap button. Each sort -- his, a tap on a
+// pick, Claude's, a ✓ Right, an Undo -- is kept (full words, the card, the
+// column) on his inbox board for the next ask. A note that names someone is
+// still put on their day by the rules, at once, with no Claude call.
 
 (function () {
   'use strict';
@@ -35,6 +50,18 @@
   const AUTO_SURE = 0.85, OFFER_SURE = 0.6;
   // What is kept: the newest examples and "not there"s.
   const MAX_EXAMPLES = 400, MAX_NOS = 100;
+  // Claude's sorting (notesort.py): notes sorted before (full words), the
+  // ones taken back, and Claude's own sorts still listed on Home.
+  const MAX_SEEN = 150, MAX_WRONG = 60, MAX_CLAUDE = 30;
+  const CLAUDE_SHOWN_MS = 48 * 3600e3;   // "Sorted by Claude" lists the last two days
+  const ASK_MAX = 8;                     // notes in one ask
+  const CLAIM_MS = 3 * 60e3;             // a note another device is asking about
+  const RETRY_MS = 30 * 60e3;            // an ask that failed, tried again after this
+  const ASK_GAP_MS = 20e3;               // asks from this device, at most one in this
+  // Claude files a note by itself only once he has sorted, taken or said
+  // right to this many notes since (his own say on where things go comes
+  // first); until then its sure picks are the one-tap button too.
+  const TRUST_AFTER = 5;
 
   const me = () => (window.YDAuth && window.YDAuth.user) || null;
   const two = n => String(n).padStart(2, '0');
@@ -209,14 +236,35 @@
   }
   function lessons() {
     const L = window.YDBoards && YDBoards.learnedNotes ? YDBoards.learnedNotes() : null;
+    const list = (k, ok) => (Array.isArray(L && L[k]) ? L[k].filter(e => e && ok(e)) : []);
     return {
-      ex: Array.isArray(L && L.ex) ? L.ex.filter(e => e && typeof e.w === 'string' && typeof e.to === 'string') : [],
-      no: Array.isArray(L && L.no) ? L.no.filter(e => e && typeof e.w === 'string' && typeof e.not === 'string') : [],
+      ex: list('ex', e => typeof e.w === 'string' && typeof e.to === 'string'),
+      no: list('no', e => typeof e.w === 'string' && typeof e.not === 'string'),
+      // Claude's (30 Nov 2026): each note sorted, in full; each taken back;
+      // and Claude's own sorts still listed on Home.
+      seen: list('seen', e => typeof e.t === 'string' && typeof e.to === 'string'),
+      wrong: list('wrong', e => typeof e.t === 'string' && typeof e.not === 'string'),
+      claude: list('claude', e => typeof e.card === 'string' && typeof e.board === 'string'),
     };
   }
+  // Every list written back each time, so one kind of lesson never wipes
+  // out another.
   function keep(L) {
     return !!(window.YDBoards && YDBoards.learnFromNotes &&
-      YDBoards.learnFromNotes({ ex: L.ex.slice(-MAX_EXAMPLES), no: L.no.slice(-MAX_NOS), v: 1 }));
+      YDBoards.learnFromNotes({ ex: L.ex.slice(-MAX_EXAMPLES), no: L.no.slice(-MAX_NOS),
+        seen: L.seen.slice(-MAX_SEEN), wrong: L.wrong.slice(-MAX_WRONG), claude: L.claude.slice(-MAX_CLAUDE), v: 2 }));
+  }
+  // A note's words as Claude reads them again (its first lines, not more).
+  const clip = t => String(t || '').trim().slice(0, 300);
+  // A note kept to be put back whole (Wrong place).
+  const clipLong = t => String(t || '').trim().slice(0, 1200);
+  // One note sorted onto a board, kept whole for Claude: how -- 'hand' (he
+  // picked the board), 'took' (he tapped a suggestion), 'auto' (the rules
+  // did it), 'claude' (Claude did it by itself), 'ok' (and he said right).
+  function noteSeen(L, text, to, col, card, how) {
+    if (!to || to.indexOf('b:') !== 0) return;
+    L.seen = L.seen.filter(e => !card || e.card !== card);
+    L.seen.push({ t: clip(text), to: to, col: col || '', card: card || '', how: how, at: localYMD() });
   }
   // One more example; its id, for an Undo to take it back.
   function learn(words, to) {
@@ -306,33 +354,39 @@
   // tapped "Just a note") }. Back: { auto (what Add does by itself, or
   // null), offer (a tap to put it there now, or null), forCan (whether it
   // can be put on someone), people } -- or null for no note.
-  function read(text, opts) {
-    opts = opts || {};
-    if (!window.YDBoards || !window.YDCalendar || !window.YDRemind) return null;
+  // A note's line read for its day, time, who it is for and its words.
+  function infoOf(text, opts, people) {
     const lines = String(text || '').trim().split(/\r?\n/);
     const line = lines[0] || '';
     if (!line.trim()) return null;
     const today = localYMD();
     const base = opts.base && opts.base < today ? opts.base : today;
-    const forCan = canFor();
-    const people = forCan ? folks() : [];
     const when = whenOf(line, base);
     const named = forWhom(when.rest, people);
     const pick = opts.pick || {};
     const picked = Array.isArray(pick.who) ? people.filter(p => pick.who.indexOf(p.uid) !== -1) : null;
-    const info = {
+    return {
       line: line, more: lines.slice(1).join('\n').trim(),
       title: tidyTitle(named ? named.rest : when.rest) || line.trim(),
       date: pick.day || when.date, time: when.time,
       crew: (picked || (named ? named.who : [])).map(p => ({ uid: p.uid, name: p.name })),
       words: wordsOf(when.rest, people),
     };
+  }
+  function read(text, opts) {
+    opts = opts || {};
+    if (!window.YDBoards || !window.YDCalendar || !window.YDRemind) return null;
+    const lines = String(text || '').trim().split(/\r?\n/);
+    const forCan = canFor();
+    const people = forCan ? folks() : [];
+    const info = infoOf(text, opts, people);
+    if (!info) return null;
     let auto = null, offer = null;
     if (opts.plain) {
       // Kept a note: nothing done, nothing offered.
     } else if (info.crew.length && forCan) {
       auto = calPlan(CREW_CAL, info);
-      auto.why = picked ? 'picked' : 'named';
+      auto.why = opts.pick && Array.isArray(opts.pick.who) ? 'picked' : 'named';
     } else {
       const w = weigh(info.words, lessons());
       const learned = w && w.p >= OFFER_SURE && w.like >= 1 ? planFor(w.to, info, text) : null;
@@ -367,9 +421,17 @@
         tag ? (tag.icon ? tag.icon + ' ' : '') + tag.name : ''].filter(Boolean).join(' · ');
     }
     const s = plan.s;
-    return [s.boardName || 'Board', s.kind ? s.kind.icon + ' ' + s.kind.name : '', s.job ? '📐 ' + s.job.name : '',
+    return [s.boardName || 'Board', colName(s.boardId, plan.column), s.kind ? s.kind.icon + ' ' + s.kind.name : '', s.job ? '📐 ' + s.job.name : '',
       s.people.length ? '👤 ' + s.people.map(p => p.name).join(', ') : '',
       plan.due ? 'due ' + dayWords(plan.due) + (plan.dueTime ? ' ' + timeWords(plan.dueTime) : '') : ''].filter(Boolean).join(' · ');
+  }
+
+  // A column's name on a board this person can put notes on ('' for none).
+  function colName(boardId, colId) {
+    if (!colId || !YDBoards.sortTargets) return '';
+    const b = YDBoards.sortTargets().find(x => x.id === boardId);
+    const c = b && (b.columns || []).find(x => x.id === colId);
+    return c ? String(c.name || '') : '';
   }
 
   // ----------------------------------------------------------- doing it
@@ -378,8 +440,11 @@
   // (it leaves the inbox). Back: { said, undo } -- undo takes it back and
   // keeps the note as a note to sort -- or null when it could not be done
   // (then nothing was).
-  function act(text, plan, cardId) {
+  // `how`: who chose the place, for what is kept ('took' a tap on a
+  // suggestion, 'auto' the rules by themselves, 'claude' Claude by itself).
+  function act(text, plan, cardId, how) {
     if (!plan) return null;
+    how = how || 'took';
     const words = plan.info.words;
     const learnt = plan.why === 'learned';
     if (plan.how === 'cal') {
@@ -390,30 +455,310 @@
       return { said: '📅 On ' + says(plan), undo: () => {
         YDCalendar.dropFromNote(plan.calId, id);
         unlearn(lesson, words, plan.to, learnt);
-        YDBoards.inboxAdd(text);
+        YDBoards.inboxAdd(text, noteMark('undone', text));
       } };
     }
-    const more = Object.assign({}, plan.s, plan.due ? { due: plan.due, dueTime: plan.dueTime, title: plan.title } : {});
+    const more = Object.assign({}, plan.s, plan.due ? { due: plan.due, dueTime: plan.dueTime, title: plan.title } : {},
+      { column: plan.column || '', fromNote: { how: how, why: plan.claudeWhy || '' } });
     if (cardId) {
-      if (!YDBoards.inboxSort(cardId, plan.s.boardId, more)) return null;
-      learn(words, plan.to);
-      return { said: 'Moved to ' + says(plan), undo: null };
+      const made = YDBoards.inboxSort(cardId, plan.s.boardId, more, how === 'claude');
+      if (!made) return null;
+      // Claude's own sorts teach the word weighing only once he says right.
+      if (how !== 'claude') learn(words, plan.to);
+      const L = lessons();
+      noteSeen(L, text, plan.to, plan.column, made, how);
+      if (how === 'claude') {
+        L.claude = L.claude.filter(r => r.card !== made);
+        L.claude.push({ card: made, board: plan.s.boardId, col: plan.column || '', t: clipLong(text),
+                        why: String(plan.claudeWhy || '').slice(0, 160), at: new Date().toISOString() });
+      }
+      keep(L);
+      return { said: 'Moved to ' + says(plan), card: made,
+               undo: how === 'claude' ? () => undoClaude(made) : null };
     }
     const id = YDBoards.cardFromNote(plan.s.boardId, text, more);
     if (!id) return null;
     const lesson = learn(words, plan.to);
-    return { said: 'On ' + says(plan), undo: () => {
+    const L = lessons();
+    noteSeen(L, text, plan.to, plan.column, id, how);
+    keep(L);
+    return { said: 'On ' + says(plan), card: id, undo: () => {
       YDBoards.dropNoteCard(plan.s.boardId, id);
       unlearn(lesson, words, plan.to, learnt);
-      YDBoards.inboxAdd(text);
+      const L2 = lessons();
+      L2.seen = L2.seen.filter(e => e.card !== id);
+      L2.wrong.push({ t: clip(text), not: plan.to, col: plan.column || '', at: localYMD() });
+      keep(L2);
+      // Back as a note he sorts himself: Claude doesn't file it again.
+      YDBoards.inboxAdd(text, noteMark('undone', text));
     } };
   }
   // A note sorted by hand onto a board ("Somewhere else"): an example of
   // where notes like it go.
-  function sorted(text, boardId) {
+  function sorted(text, boardId, cardId) {
     const line = String(text || '').trim().split(/\r?\n/)[0] || '';
     const people = canFor() ? folks() : [];
     learn(wordsOf(whenOf(line, localYMD()).rest, people), 'b:' + boardId);
+    const L = lessons();
+    noteSeen(L, text, 'b:' + boardId, '', typeof cardId === 'string' ? cardId : '', 'hand');
+    keep(L);
+  }
+
+  // --------------------------------------------------- Claude's sorting
+  //
+  // A note on the inbox carries what Claude made of it, `claudeSort`:
+  // { state: 'asking' (a device has asked; `dev`, `at`) | 'unsure' (its pick,
+  // offered as a tap) | 'none' (no board fits) | 'failed' (asked again after
+  // RETRY_MS) | 'undone' (he took Claude's sort back: never asked again),
+  // board, column, kind, why, at, for } -- `for` the note's words when
+  // asked, so a note changed since is asked again. A sure answer is no
+  // state: the note is filed and leaves the inbox.
+  const noteText = k => [String(k.title || ''), String(k.notes || '')].filter(Boolean).join('\n');
+  // Short and stable: the note's words, to tell a changed note.
+  function keyOf(text) {
+    let h = 2166136261;
+    const t = String(text || '');
+    for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(36) + ':' + t.length;
+  }
+  const baseOf = k => (k && k.createdAt ? localYMD(new Date(k.createdAt)) : '');
+  const ageOf = at => { const t = Date.parse(at || ''); return isNaN(t) ? Infinity : Date.now() - t; };
+  const DEV = Math.random().toString(36).slice(2, 10);
+  let asking = false, lastAsk = 0, retryTimer = 0;
+  // A claudeSort with every field said, so an earlier state's board or
+  // device never lingers in a later one (writes merge).
+  const sortRec = o => Object.assign({ state: '', dev: '', board: '', column: '', kind: '', why: '', sure: false, at: new Date().toISOString(), for: '' }, o);
+  // What a note put back in Notes to sort carries so Claude leaves it be:
+  // 'undone' (a filing taken back), 'kept' (he tapped Just a note).
+  function noteMark(state, text) { return { claudeSort: sortRec({ state: state, for: keyOf(text) }) }; }
+  const claiming = cs => cs && (cs.state === 'asking' || cs.state === 'filing');
+  // Notes he has sorted, taken or said right to since Claude began reading
+  // them (TRUST_AFTER).
+  const ownSorts = L => L.seen.filter(e => e.how === 'hand' || e.how === 'took' || e.how === 'ok').length;
+  const trusted = L => ownSorts(L) >= TRUST_AFTER;
+  // How many more notes he sorts before Claude files them by itself (0 once
+  // it does) -- home.js says so under the notes.
+  const trustLeft = () => Math.max(0, TRUST_AFTER - ownSorts(lessons()));
+
+  // The notes Claude has not read (or that changed, or whose ask failed a
+  // while ago, or that another device left half-asked) -- never one the
+  // rules put on someone's day by themselves.
+  function unread(hold) {
+    if (!window.YDBoards || !YDBoards.inbox) return [];
+    return YDBoards.inbox().filter(k => {
+      if (hold && k.id === hold) return false;   // its board list is open on Home
+      const text = noteText(k);
+      if (!text.trim()) return false;
+      const cs = k.claudeSort;
+      if (claiming(cs) && cs.dev !== DEV && ageOf(cs.at) < CLAIM_MS) return false;
+      if (cs && cs.for === keyOf(text)) {
+        if (claiming(cs) && ageOf(cs.at) < CLAIM_MS) return false;
+        if (cs.state === 'failed' && ageOf(cs.at) < RETRY_MS) return false;
+        if (!claiming(cs) && cs.state !== 'failed') return false;
+      }
+      const r = read(text, { base: baseOf(k) });
+      return !(r && r.auto);
+    });
+  }
+  // Claude's answer for a note, written on it -- only while the note is
+  // still there (a note sorted by hand meanwhile is not made again).
+  function mark(inbox, id, rec) {
+    return Promise.resolve(window.YDDb.transact([['boards/' + inbox + '/cards', id]], ([cur]) => [cur ? { claudeSort: sortRec(rec) } : null]))
+      .catch(e => console.warn('[jot] Claude\'s answer not kept', e));
+  }
+  // A plan from Claude's answer: the board's own reading of the note (its
+  // job, its people, the day it names) with Claude's board, column and kind.
+  function claudePlanFor(k, a) {
+    if (!a || !a.board || !YDBoards.noteOnBoard) return null;
+    const text = noteText(k);
+    const s = YDBoards.noteOnBoard(text, a.board, a.kind || null);
+    if (!s) return null;
+    const info = infoOf(text, { base: baseOf(k) }, canFor() ? folks() : []);
+    if (!info) return null;
+    const plan = boardPlan(s, info);
+    plan.why = 'claude'; plan.column = a.column || ''; plan.claudeWhy = a.why || '';
+    return plan;
+  }
+  // Claude's pick for a note it wasn't sure of (home.js offers it).
+  function claudePlan(k) {
+    const cs = k && k.claudeSort;
+    if (!cs || cs.state !== 'unsure' || cs.for !== keyOf(noteText(k))) return null;
+    const plan = claudePlanFor(k, cs);
+    if (plan) plan.claudeSure = cs.sure === true;
+    return plan;
+  }
+  // Whether Claude is reading a note right now (home.js says so).
+  function claudeReading(k) {
+    const cs = k && k.claudeSort;
+    return !!(claiming(cs) && ageOf(cs.at) < CLAIM_MS && cs.for === keyOf(noteText(k)));
+  }
+  // Whether Claude's ask for a note failed lately (home.js offers Try again).
+  function claudeFailed(k) {
+    const cs = k && k.claudeSort;
+    return !!(cs && cs.state === 'failed' && cs.for === keyOf(noteText(k)) && ageOf(cs.at) < RETRY_MS);
+  }
+  // Whether this person's notes go to Claude at all (the Add toast says so).
+  const canAsk = () => !!(window.YDClaude && YDClaude.post && window.YDDb && YDDb.transact && me() &&
+    window.YDBoards && YDBoards.jots && YDBoards.jots());
+  // The boards a note can go on, as the server is told them (it reads each
+  // one itself, and only those this person can see).
+  function places() {
+    return YDBoards.sortTargets().filter(b => b.id !== 'claude-home').map(b => ({
+      id: b.id,
+      kinds: (YDRemind.boardKinds ? YDRemind.boardKinds(b) : []).filter(Boolean).map(t => ({ id: t.id, name: t.name || t.id })),
+    }));
+  }
+  // Ask Claude about the notes it has not read: each claimed first (one
+  // device asks, the others wait), then one ask for up to ASK_MAX; the sure
+  // ones are filed, the rest keep Claude's pick. Called whenever Home draws;
+  // does nothing most of the time.
+  // `hold`: a note whose board list is open on Home (not moved under his
+  // thumb).
+  async function askClaude(hold) {
+    if (asking) return;
+    if (!canAsk() || navigator.onLine === false) return;
+    if (!YDBoards.cardsReady || !YDBoards.cardsReady(YDBoards.inboxId())) return;
+    const want = unread(hold).slice(0, ASK_MAX);
+    if (!want.length) return;
+    const wait = ASK_GAP_MS - (Date.now() - lastAsk);
+    if (wait > 0) {
+      // Asked a moment ago: these go when the gap is up, Home showing or not.
+      if (!retryTimer) retryTimer = setTimeout(() => { retryTimer = 0; askClaude(hold); }, wait + 50);
+      return;
+    }
+    asking = true; lastAsk = Date.now();
+    const inbox = YDBoards.inboxId();
+    const keys = {}, mine = [];
+    try {
+      for (const k of want) {
+        const key = keyOf(noteText(k));
+        const at = new Date().toISOString();
+        let got = null;
+        try {
+          got = await window.YDDb.transact([['boards/' + inbox + '/cards', k.id]], ([cur]) => {
+            if (!cur) return [null];
+            const cs = cur.claudeSort;
+            if (claiming(cs) && cs.dev !== DEV && ageOf(cs.at) < CLAIM_MS) return [null];
+            return [{ claudeSort: sortRec({ state: 'asking', dev: DEV, at: at, for: key }) }];
+          });
+        } catch (e) { got = null; }
+        if (got && got[0]) { keys[k.id] = key; mine.push(k.id); }
+      }
+      if (!mine.length) return;
+      let res;
+      try {
+        res = await YDClaude.post('/notes/sort', { ids: mine, places: places() });
+      } catch (e) {
+        const at = new Date().toISOString();
+        await Promise.all(mine.map(id => mark(inbox, id, { state: 'failed', at: at, for: keys[id], why: String((e && e.message) || '').slice(0, 160) })));
+        return;
+      }
+      const answers = (res && Array.isArray(res.notes)) ? res.notes : [];
+      const filed = [];
+      const byItself = trusted(lessons());
+      for (const id of mine) {
+        const a = answers.find(x => x && x.id === id) || {};
+        const k = YDBoards.inbox().find(x => x.id === id);
+        // Sorted, deleted or changed while Claude read it: left alone (a
+        // changed one is asked again once this claim runs out).
+        if (!k || keyOf(noteText(k)) !== keys[id]) continue;
+        const at = new Date().toISOString();
+        const plan = a.board ? claudePlanFor(k, a) : null;
+        if (plan && a.sure && byItself) {
+          // Still there on the server and still this device's to file (it
+          // may have been sorted by hand on another device meanwhile).
+          let mineStill = null;
+          try {
+            mineStill = await window.YDDb.transact([['boards/' + inbox + '/cards', id]], ([cur]) =>
+              [cur && cur.claudeSort && cur.claudeSort.dev === DEV && cur.claudeSort.state === 'asking'
+                ? { claudeSort: sortRec({ state: 'filing', dev: DEV, for: keys[id] }) } : null]);
+          } catch (e) { mineStill = null; }
+          if (!mineStill || !mineStill[0]) continue;
+          const done = act(noteText(k), plan, id, 'claude');
+          if (done) { filed.push({ k: k, plan: plan, done: done }); continue; }
+        }
+        // Its pick, offered as a tap: not sure, or not yet filing by itself.
+        await mark(inbox, id, plan
+          ? { state: 'unsure', board: a.board, column: a.column || '', kind: a.kind || '', why: String(a.why || '').slice(0, 160),
+              sure: a.sure === true, at: at, for: keys[id] }
+          : { state: 'none', why: String(a.why || '').slice(0, 160), at: at, for: keys[id] });
+      }
+      if (filed.length === 1 && typeof showUndo === 'function') {
+        const f = filed[0];
+        showUndo('🤖 Claude put “' + String(f.k.title || '').slice(0, 40) + '” on ' + says(f.plan), () => {
+          const back = undoClaude(f.done.card);
+          if (back && typeof window.homeNotePickFor === 'function') window.homeNotePickFor(back);
+          else if (back && typeof showToast === 'function') showToast('Back in Notes to sort');
+        }, 9000);
+      } else if (filed.length > 1 && typeof showToast === 'function') {
+        showToast('🤖 Claude sorted ' + filed.length + ' notes — listed under Notes to sort');
+      }
+      if (filed.length) document.dispatchEvent(new CustomEvent('yd-notes-sorted'));
+    } finally {
+      asking = false;
+    }
+  }
+  // Claude's sorts of the last two days, still listed on Home: where each
+  // went, and whether the card is still there (moved since = he fixed it).
+  function recentClaude() {
+    return lessons().claude.filter(r => ageOf(r.at) < CLAUDE_SHOWN_MS).map(r => {
+      const now = YDBoards.findCard ? YDBoards.findCard(r.card) : null;
+      const board = YDBoards.sortTargets().find(b => b.id === r.board);
+      return Object.assign({}, r, {
+        gone: !now, moved: !!now && (now.boardId !== r.board || String(now.card.column || '') !== String(r.col || '')),
+        where: [board ? board.name : 'a board', colName(r.board, r.col)].filter(Boolean).join(' · '),
+      });
+    }).reverse();
+  }
+  // Taken back: off the board Claude put it on, back in Notes to sort (not
+  // to be sorted by Claude again), and kept as "not there" for notes like
+  // it. Not when he has moved it since: that move was the answer.
+  // Back: the note's new id in Notes to sort ('' when nothing was put back).
+  function undoClaude(cardId) {
+    const L = lessons();
+    const rec = L.claude.find(r => r.card === cardId);
+    if (!rec) return '';
+    const now = YDBoards.findCard ? YDBoards.findCard(cardId) : null;
+    L.claude = L.claude.filter(r => r.card !== cardId);
+    if (now && (now.boardId !== rec.board || String(now.card.column || '') !== String(rec.col || ''))) { keep(L); return ''; }
+    // The note as he wrote it (a card's title loses a day it named).
+    const text = rec.t || (now ? noteText(now.card) : '');
+    if (!text) { keep(L); return ''; }
+    if (now) YDBoards.dropNoteCard(rec.board, cardId);
+    const back = YDBoards.inboxAdd(text, noteMark('undone', text));
+    L.seen = L.seen.filter(e => e.card !== cardId);
+    L.wrong.push({ t: clip(text), not: 'b:' + rec.board, col: rec.col || '', at: localYMD() });
+    keep(L);
+    return typeof back === 'string' ? back : (back ? 'yes' : '');
+  }
+  // Try again now: a failed ask is asked straight away.
+  function askAgain(id) {
+    const k = YDBoards.inbox().find(x => x.id === id);
+    if (!k) return Promise.resolve();
+    lastAsk = 0;
+    return mark(YDBoards.inboxId(), id, { state: '', for: '' }).then(() => {
+      if (k.claudeSort) k.claudeSort = null;
+      return askClaude();
+    });
+  }
+  // A phone back in signal asks about what waited.
+  if (typeof window.addEventListener === 'function') window.addEventListener('online', () => { askClaude(); });
+  // ✓ Right: off the list, and a sure example (the word weighing learns it
+  // too, as if he had sorted it himself).
+  function rightClaude(cardId) {
+    const L = lessons();
+    const rec = L.claude.find(r => r.card === cardId);
+    if (!rec) return false;
+    L.claude = L.claude.filter(r => r.card !== cardId);
+    L.seen.forEach(e => { if (e.card === cardId) e.how = 'ok'; });
+    const people = canFor() ? folks() : [];
+    const words = wordsOf(whenOf(String(rec.t).split(/\r?\n/)[0] || '', localYMD()).rest, people);
+    if (words.length) {
+      L.ex.push({ w: words.join(' '), to: 'b:' + rec.board, at: localYMD(),
+                  id: 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5) });
+    }
+    keep(L);
+    return true;
   }
   // How many notes it has learnt from (the box says so once it starts doing
   // things by itself).
@@ -423,6 +768,8 @@
   const example = () => { const p = canFor() ? folks()[0] : null; return p ? p.name.split(' ')[0] : ''; };
 
   window.YDJot = { read: read, act: act, says: says, sorted: sorted, learnt: learnt, example: example, AUTO_AFTER: AUTO_AFTER,
+    askClaude: askClaude, claudePlan: claudePlan, claudeReading: claudeReading, claudeFailed: claudeFailed, recentClaude: recentClaude,
+    undoClaude: undoClaude, rightClaude: rightClaude, askAgain: askAgain, noteMark: noteMark, canAsk: canAsk, trustLeft: trustLeft,
     // For checking by hand in the console: what a line reads as.
     _whenOf: whenOf, _wordsOf: wordsOf };
 })();

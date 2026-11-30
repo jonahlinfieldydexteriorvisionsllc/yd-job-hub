@@ -1281,11 +1281,16 @@
   }
   // A new card on `boardId` (top of its first column) with these words: the
   // first line its title, the rest its notes. Every field a card has, set.
-  // `more`: its kind (type), job and people, when a sorted note said them.
-  function newCardOn(boardId, text, was, more) {
+  // `more`: its kind (type), job and people, when a sorted note said them --
+  // and the column, when Claude read which one notes like it sit in
+  // (notesort.py), and `fromNote` {how, why}: it came from a note, kept so
+  // where the card is later is a lesson for the notes after it. `also`:
+  // fields of the note's own (an inbox note Claude is not to sort again).
+  function newCardOn(boardId, text, was, more, also) {
     const board = boards[boardId];
     const lines = String(text || '').trim().split(/\r?\n/);
-    const col = board.columns[0].id;
+    const pick = more && more.column && board.columns.find(c => c.id === more.column && c.id !== doneColOf(board));
+    const col = pick ? pick.id : board.columns[0].id;
     const id = newId('cd');
     const rec = {
       title: lines[0].slice(0, 200), column: col, order: startOrder(boardId, col),
@@ -1306,7 +1311,11 @@
       if (more.type) rec.type = more.type;
       if (more.job && more.job.id) Object.assign(rec, { jobId: more.job.id, jobName: more.job.name, jobNum: more.job.num || null });
       if (more.people && more.people.length) rec.assignees = more.people.map(p => ({ uid: p.uid, name: p.name }));
+      if (more.fromNote && typeof more.fromNote === 'object') {
+        rec.fromNote = { how: String(more.fromNote.how || ''), at: nowIso(), why: String(more.fromNote.why || '').slice(0, 160) };
+      }
     }
+    if (also && typeof also === 'object') Object.assign(rec, also);
     // A pickup: 👷 Crew on it from the start (crewPickupPatch).
     Object.assign(rec, crewPickupPatch(board, rec) || {});
     cards[boardId] = cards[boardId] || {};
@@ -1314,12 +1323,13 @@
     writeCard(boardId, id, rec);
     return id;
   }
-  function inboxAdd(text) {
+  // Back: the new note's id (truthy), or false when it couldn't be made.
+  function inboxAdd(text, also) {
     const board = ensureInbox();
     if (!board || !String(text || '').trim()) return false;
-    newCardOn(board.id, text);
+    const id = newCardOn(board.id, text, null, null, also);
     redrawIfVisible(); cardsChanged();
-    return true;
+    return id || true;
   }
   // ----------------------------------------------------- where a note goes
   //
@@ -1428,16 +1438,27 @@
     return suggestOn(b, kind && YDRemind.boardKinds(b).some(k => k.id === kind) ? kind : null, noteJob(t), crewNamed(t));
   }
   // Onto the board it belongs on: made there, then taken off the inbox.
-  // `more`: what the suggestion added (its kind, the job, the crew member).
-  function inboxSort(cardId, boardId, more) {
+  // `more`: what the suggestion added (its kind, the job, the crew member,
+  // the column). Back: the new card's id ('' when it could not be moved).
+  // `quiet`: no toast of its own (Claude's sorting says what it did).
+  function inboxSort(cardId, boardId, more, quiet) {
     const id = inboxId();
     const k = (cards[id] || {})[cardId], to = boards[boardId];
-    if (!k || !to || to.virtual || /^inbox/.test(boardId) || !editsBoard(to)) return false;
-    newCardOn(boardId, k.title, k, more);
+    if (!k || !to || to.virtual || /^inbox/.test(boardId) || !editsBoard(to)) return '';
+    const made = newCardOn(boardId, k.title, k, more);
     deleteCards(boards[id], [cardId]);
     redrawIfVisible(); cardsChanged();
-    showToast('Moved to ' + to.name);
-    return true;
+    if (!quiet) showToast('Moved to ' + to.name);
+    return made;
+  }
+  // Where a card is now, whatever board it went to (a sorted note's card,
+  // home.js): { boardId, card } or null.
+  function findCard(cardId) {
+    for (const b of Object.keys(cards)) {
+      const k = (cards[b] || {})[cardId];
+      if (k) return { boardId: b, card: Object.assign({}, k) };
+    }
+    return null;
   }
   // A card straight from a note in the box (jot.js: one whose place is
   // known), and its Undo.
@@ -4493,6 +4514,7 @@
     inboxId: inboxId,
     inboxAdd: inboxAdd,
     inboxSort: inboxSort,
+    findCard: findCard,
     noteSuggest: noteSuggest,
     noteOnBoard: noteOnBoard,
     cardFromNote: cardFromNote,

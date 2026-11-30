@@ -794,21 +794,28 @@
     if (!text || !window.YDJot) return;
     jotText = text;
     const r = jotRead();
-    const done = r && r.offer ? YDJot.act(text, r.offer) : null;
+    const done = r && r.offer ? YDJot.act(text, r.offer, '', 'took') : null;
     if (done) jotDone(done); else showToast('Couldn’t put it there — add it as a note');
   };
-  // The notes waiting -- only when there are some.
+  // The notes waiting, and the ones Claude sorted lately -- only when there
+  // are some.
   function notesHtml() {
     if (!signedIn() || !window.YDBoards || !YDBoards.inbox || !YDBoards.jots || !YDBoards.jots()) return '';
     const list = YDBoards.inbox();
-    if (!list.length) return '';
+    const byClaude = window.YDJot && YDJot.recentClaude ? YDJot.recentClaude().filter(r => !r.gone && !r.moved) : [];
+    if (!list.length && !byClaude.length) return '';
     const targets = sortOpen ? YDBoards.sortTargets() : [];
     const rows = list.map(k => {
       const open = k.id === sortOpen;
       // Where it most likely goes (jot.js: someone's day when it says who
-      // it is for, where notes like it went, else boards.js noteSuggest by
-      // its words), a tap to put it there -- "Somewhere else" is every board.
-      const s = notePlan(k);
+      // it is for, Claude's pick when it wasn't sure, where notes like it
+      // went, else boards.js noteSuggest by its words), a tap to put it
+      // there -- "Somewhere else" is every board.
+      // While Claude reads it, it says so instead of the old guess (and the
+      // guess can't be tapped while Claude is filing it).
+      const reading = !!(YDJot.claudeReading && YDJot.claudeReading(k));
+      const failed = !reading && YDJot.claudeFailed && YDJot.claudeFailed(k);
+      const s = reading ? null : notePlan(k);
       const said = s ? esc(YDJot.says(s)) : '';
       return '<div class="hm-note' + (open ? ' open' : '') + '">' +
         '<div class="hm-note-top"><span class="hm-note-t">' + esc(k.title || '') +
@@ -816,20 +823,69 @@
           '<button type="button" class="btn btn-sm hm-note-sort" onclick="homeNoteSort(\'' + safe(k.id) + '\')">' +
             (open ? 'Close' : s ? 'Somewhere else ▸' : 'Sort ▸') + '</button>' +
           '<button type="button" class="hm-note-x" onclick="homeNoteDrop(\'' + safe(k.id) + '\')" aria-label="Delete this note">✕</button></div>' +
-        (s && !open ? '<button type="button" class="btn btn-filled hm-note-go" onclick="homeNoteGo(\'' + safe(k.id) + '\')">→ ' + said + '</button>' : '') +
+        (s && !open ? '<button type="button" class="btn btn-filled hm-note-go" onclick="homeNoteGo(\'' + safe(k.id) + '\')">→ ' + said + '</button>' +
+          (s.why === 'claude' ? '<div class="hm-note-why">🤖 ' + (s.claudeSure ? 'Claude thinks it goes here' : 'Claude’s best guess') +
+            (s.claudeWhy ? ': ' + esc(s.claudeWhy) : '') + '</div>' : '') : '') +
+        (reading && !open ? '<div class="hm-note-why">🤖 Claude is reading it…</div>' : '') +
+        (failed && !open ? '<div class="hm-note-why">🤖 Claude couldn’t read it just now ' +
+          '<button type="button" class="btn btn-sm hm-note-again" onclick="homeNoteAskAgain(\'' + safe(k.id) + '\')">Try again</button></div>' : '') +
         (open ? '<div class="hm-note-to">' + targets.map(b => '<button type="button" class="hm-note-b" style="--c:' + colour(b.color) + '"' +
             ' onclick="homeNoteTo(\'' + safe(k.id) + '\', \'' + safe(b.id) + '\')">' + esc(b.name || 'Board') + '</button>').join('') + '</div>' : '') +
         '</div>';
     });
-    return card('notes', '📝 Notes to sort', list.length, ['Board', "homeBoard('inbox')"], capped('notes', rows, 6));
+    // Until Claude files notes by itself (jot.js TRUST_AFTER), it says how
+    // many more of his sorts that takes -- so he knows it is learning.
+    const left = rows.length && YDJot.canAsk && YDJot.canAsk() && YDJot.trustLeft ? YDJot.trustLeft() : 0;
+    const learning = left ? '<div class="hm-note-why hm-note-learn">🤖 Claude learns from each note you put somewhere. Sort ' + left +
+      ' more and it files the ones it’s sure of by itself.</div>' : '';
+    return card('notes', '📝 Notes to sort', list.length || '', ['Board', "homeBoard('inbox')"],
+      (rows.length ? capped('notes', rows, 6) : '') + learning + claudeSortedHtml(byClaude));
   }
+  // What Claude filed by itself these two days (jot.js recentClaude): the
+  // note, where it went and why, Wrong place (back to Notes to sort with
+  // its boards open to pick from -- a lesson both ways) and Right place
+  // (off the list, a sure lesson). One he has moved himself drops off: the
+  // move was his answer.
+  function claudeSortedHtml(list) {
+    if (!list.length) return '';
+    const rows = list.map(r => '<div class="hm-csort">' +
+      '<div class="hm-csort-t"><b>' + esc(String(r.t || '').split('\n')[0].slice(0, 90)) + '</b>' +
+        '<small>→ ' + esc(r.where) + (r.why ? ' — ' + esc(r.why) : '') + '</small></div>' +
+      '<div class="hm-csort-b">' +
+        '<button type="button" class="btn btn-sm" onclick="homeClaudeUndo(\'' + safe(r.card) + '\')">Wrong place</button>' +
+        '<button type="button" class="btn btn-sm" onclick="homeClaudeRight(\'' + safe(r.card) + '\')">👍 Right place</button></div></div>');
+    return '<div class="hm-csorted"><div class="hm-sub">🤖 Sorted by Claude <span class="hm-n">' + list.length + '</span></div>' +
+      capped('csorted', rows, 4) + '</div>';
+  }
+  // Back in Notes to sort with every board to pick from (the pick teaches).
+  window.homeNotePickFor = function (id) {
+    sortOpen = typeof id === 'string' && id !== 'yes' ? id : '';
+    showToast('Back in Notes to sort — tap where it goes');
+    render();
+  };
+  window.homeClaudeUndo = function (card) {
+    const back = window.YDJot ? YDJot.undoClaude(card) : '';
+    if (back) { window.homeNotePickFor(back); return; }
+    render();
+  };
+  window.homeNoteAskAgain = function (id) {
+    if (window.YDJot && YDJot.askAgain) YDJot.askAgain(id).then(render, render);
+  };
+  window.homeClaudeRight = function (card) {
+    if (window.YDJot) YDJot.rightClaude(card);
+    render();
+  };
   // A note on the inbox: its words, and where it goes, read from the day it
-  // was written ("tomorrow" in yesterday's note is today).
+  // was written ("tomorrow" in yesterday's note is today). The rules' own
+  // place for it (someone's day, notes like it always went one place) wins;
+  // then Claude's pick; then the rules' guess.
   const noteText = k => [String(k.title || ''), String(k.notes || '')].filter(Boolean).join('\n');
   function notePlan(k) {
     if (!window.YDJot) return null;
     const r = YDJot.read(noteText(k), { base: k.createdAt ? localYMD(new Date(k.createdAt)) : '' });
-    return r ? r.auto || r.offer : null;
+    if (r && r.auto) return r.auto;
+    const c = YDJot.claudePlan ? YDJot.claudePlan(k) : null;
+    return c || (r ? r.offer : null);
   }
   window.homeNoteAdd = function () {
     const box = el('hmNoteBox');
@@ -838,13 +894,16 @@
     // What the line under the box said Add would do (jotActHtml) -- done.
     jotText = text;
     const r = jotRead();
-    const done = r && r.auto ? YDJot.act(text, r.auto) : null;
+    const done = r && r.auto ? YDJot.act(text, r.auto, '', 'auto') : null;
     if (done) { jotDone(done); return; }
-    if (!YDBoards.inboxAdd(text)) { showToast('Notes can’t be saved just yet — still loading'); return; }
+    // "Just a note": kept a note, Claude leaves it for him.
+    const kept = jotPlain && YDJot.noteMark ? YDJot.noteMark('kept', text) : null;
+    if (!YDBoards.inboxAdd(text, kept)) { showToast('Notes can’t be saved just yet — still loading'); return; }
+    const toClaude = !kept && YDJot.canAsk && YDJot.canAsk();
     jotClear();
     box.value = '';
     // On a phone the list is screens below the box: say it went in.
-    showToast('Note saved — sort it later');
+    showToast(toClaude ? 'Note saved — Claude is sorting it' : 'Note saved — sort it later');
     render();
     const again = el('hmNoteBox');
     if (again) again.focus();
@@ -864,7 +923,8 @@
   window.homeNoteTo = function (id, boardId) {
     sortOpen = '';
     const k = (YDBoards.inbox() || []).find(x => x.id === id);
-    if (YDBoards.inboxSort(id, boardId) && k && window.YDJot) YDJot.sorted(noteText(k), boardId);
+    const made = YDBoards.inboxSort(id, boardId);
+    if (made && k && window.YDJot) YDJot.sorted(noteText(k), boardId, made);
     render();
   };
   // The note to where it most likely goes (notePlan), with its kind, job,
@@ -874,7 +934,7 @@
     const plan = k && notePlan(k);
     if (!plan) return;
     sortOpen = '';
-    const done = YDJot.act(noteText(k), plan, id);
+    const done = YDJot.act(noteText(k), plan, id, 'took');
     if (done && done.undo && typeof showUndo === 'function') showUndo(done.said, () => { done.undo(); render(); }, 9000);
     else if (!done) showToast('Couldn’t put it there');
     render();
@@ -1482,6 +1542,10 @@
       if (again && typed.focus) { again.focus(); try { again.setSelectionRange(typed.at, typed.at); } catch (e) {} }
     }
     manageTicker();
+    // Notes Claude hasn't read yet are sent to it (jot.js; Jonah, 30 Nov
+    // 2026: "claude ... learning from the tasks i quick write ... so it can
+    // be sorting them"). It does nothing when there are none.
+    if (window.YDJot && YDJot.askClaude) YDJot.askClaude(sortOpen).then(() => {}, e => console.warn('[home] notes not sent to Claude', e));
   }
   // Many changes arrive together (a whole calendar, every card on a board):
   // one draw for the lot, and none at all while Home is not on screen --

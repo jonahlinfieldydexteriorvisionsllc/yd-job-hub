@@ -1080,6 +1080,8 @@ def _notes(request, path, headers):
     json_headers = dict(headers, **{"Content-Type": "application/json"})
     if request.method == "OPTIONS":
         return ("", 204, headers)
+    if path == "/notes/sort":
+        return _notes_sort(request, json_headers)
     if path != "/notes/ping":
         return (json.dumps({"error": "unknown endpoint"}), 404, json_headers)
     if origin_blocked(request):
@@ -1102,6 +1104,42 @@ def _notes(request, path, headers):
     except Exception as e:                          # noqa: BLE001
         print("notes ping failed:", e)
         return (json.dumps({"error": "not sent yet — it goes within five minutes"}), 502, json_headers)
+
+
+# Where the notes jotted on Home go (notesort.py; Jonah, 30 Nov 2026: "i
+# want claude to be learning from the tasks i quick write on the home page so
+# it can be sorting them"). Whoever has the note box -- the owner, or an admin
+# who may change boards -- for the notes on their own inbox. One call for up
+# to eight notes, inside the day's limits.
+
+
+def _notes_sort(request, json_headers):
+    import notesort
+    if origin_blocked(request):
+        return (json.dumps({"error": "origin not allowed"}), 403, json_headers)
+    try:
+        uid, user = _member(request)
+        role = user.get("role")
+        have = (user.get("access") or {}).get("boards", "none")
+        if role != "owner" and not (role == "admin" and LEVELS.get(have, 0) >= LEVELS["change"]):
+            raise PermissionError("no access")
+        day = _check_and_count_usage(uid)
+    except PermissionError as e:
+        return (json.dumps({"error": str(e)}), 401, json_headers)
+    except RuntimeError as e:
+        return (json.dumps({"error": str(e)}), 429, json_headers)
+    try:
+        result, usage = notesort.sort(_claude(), _db, uid, user, request.get_json(silent=True) or {})
+    except notesort.Refused as e:
+        return (json.dumps({"error": str(e)}), 400, json_headers)
+    except anthropic.RateLimitError:
+        return (json.dumps({"error": "Claude is busy — try again shortly"}), 429, json_headers)
+    except Exception as e:                          # noqa: BLE001
+        print("note sort failed:", e)
+        return (json.dumps({"error": "Claude couldn't read the notes just now"}), 502, json_headers)
+    if usage is not None:
+        _record_spend(day, "notesort", usage, notesort.MODEL)
+    return (json.dumps(result), 200, json_headers)
 
 
 # ------------------------------------------------------------ signed papers

@@ -6829,3 +6829,20 @@ html[data-night] #stormWrap .storm-clockback { border-color:var(--brand-2); }
 .ads-out { border:0; cursor:pointer; font:inherit; font-size:12px; }
 .ads-headline { font-size:15px; font-weight:600; margin:2px 0 10px; line-height:1.45; overflow-wrap:anywhere; }
 @media (pointer: coarse), (max-width:720px) { .ads-lead-acts .btn { min-height:44px; } .ads-out { min-height:44px; padding:6px 12px; } }
+
+/* Notes Claude sorted (home.js notesHtml + claudeSortedHtml, jot.js): its
+   reason under a pick it wasn't sure of, and what it filed by itself with
+   Undo and Right -- buttons under the words on a phone, never past the card. */
+.hm-note-why { font-size:12.5px; color:var(--muted); margin-top:4px; overflow-wrap:anywhere; }
+.hm-note-why .hm-note-again { margin-left:6px; min-height:36px; }
+.hm-note-learn { margin-top:10px; }
+@media (pointer: coarse), (max-width:720px) { .hm-note-why .hm-note-again { min-height:44px; } }
+.hm-csorted { margin-top:10px; }
+.hm-csorted > summary { cursor:pointer; font-weight:600; font-size:14px; min-height:44px; display:flex; align-items:center; gap:6px; }
+.hm-csort { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin-top:6px; padding:8px 10px;
+  border:1px solid var(--border); border-radius:8px; background:var(--surface-2); min-width:0; }
+.hm-csort-t { flex:1 1 200px; min-width:0; font-size:14px; overflow-wrap:anywhere; }
+.hm-csort-t small { display:block; color:var(--muted); font-size:12.5px; margin-top:2px; }
+.hm-csort-b { display:flex; gap:6px; flex:0 0 auto; }
+.hm-csort-b .btn { min-height:40px; }
+@media (pointer: coarse), (max-width:720px) { .hm-csort-b .btn { min-height:44px; } }
