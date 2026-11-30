@@ -6704,3 +6704,93 @@ html[data-night] #stormWrap .storm-clockback { border-color:var(--brand-2); }
                             border-radius:12px; background:var(--pos-soft); color:var(--text); }
 #stormWrap .storm-alldone-say { font-size:16px; font-weight:700; }
 #stormWrap .storm-alldone .hint { margin:0; color:var(--text); opacity:.85; }
+
+/* ---- Snow → Past seasons (snowpast.js): the winters on his old spreadsheet.
+   Every choice a button of its own (two views, one per winter), rows that
+   wrap instead of a table, so nothing scrolls sideways on a phone. */
+.pst-views { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; margin:0 0 12px; max-width:460px; }
+.pst-view { min-height:44px; text-transform:none; letter-spacing:0; font-weight:700; }
+.pst-view.on { background:var(--brand); border-color:var(--brand); color:#fff; }
+.pst-seasons { display:grid; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:8px; margin:0 0 12px; }
+.pst-season { min-height:52px; padding:8px 10px; text-align:left; font:inherit; color:var(--text); cursor:pointer;
+  background:var(--surface); border:1px solid var(--border); border-radius:10px; min-width:0; }
+.pst-season b { display:block; font-size:14px; }
+.pst-season small { display:block; margin-top:2px; font-size:12.5px; color:var(--muted); overflow-wrap:anywhere; }
+.pst-season.on { background:var(--brand); border-color:var(--brand); color:#fff; }
+.pst-season.on small { color:rgba(255,255,255,.88); }
+.pst-tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:8px; margin:0 0 12px; }
+.pst-tile { border:1px solid var(--border); border-radius:10px; padding:8px 10px; background:var(--surface); min-width:0; }
+.pst-tile b { display:block; font-size:20px; font-weight:800; overflow-wrap:anywhere; }
+.pst-tile small { display:block; font-size:12.5px; color:var(--muted); }
+.pst-note { font-size:13px; color:var(--muted); margin:0 0 10px; overflow-wrap:anywhere; }
+.pst-h { font-weight:700; margin:14px 0 8px; }
+.pst-h small { font-weight:600; color:var(--muted); margin-left:4px; }
+.pst-days { display:flex; flex-direction:column; gap:6px; }
+.pst-day { border:1px solid var(--border); border-radius:10px; background:var(--surface); padding:0 12px; min-width:0; }
+.pst-day summary { cursor:pointer; min-height:44px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:2px 10px; padding:6px 0; }
+.pst-day[open] summary { border-bottom:1px solid var(--border); margin-bottom:6px; }
+.pst-date { font-weight:700; font-size:14px; }
+.pst-date small { font-weight:600; color:var(--muted); margin-left:4px; }
+.pst-sum { font-size:13.5px; color:var(--muted); }
+.pst-label { font-size:12px; color:var(--muted); margin:0 0 4px; }
+.pst-day .pst-visit:last-child { margin-bottom:8px; }
+.pst-visit { display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:0 10px; align-items:center; padding:5px 0; border-top:1px solid var(--border); font-size:14px; }
+.pst-visit:first-of-type { border-top:none; }
+.pst-who { justify-self:start; min-width:0; text-align:left; font:inherit; font-weight:600; color:var(--brand-ink); background:none; border:none;
+  padding:6px 0; min-height:44px; cursor:pointer; overflow-wrap:anywhere; }
+.pst-who.pst-plain { color:var(--text); font-weight:500; cursor:default; min-height:0; }
+.pst-years { margin:0 0 10px; }
+.pst-years .pst-fact span:first-child { font-weight:600; color:var(--text); }
+.pst-group { margin:16px 0 8px; font-weight:700; }
+.pst-group small { font-weight:600; color:var(--muted); margin-left:4px; }
+.pst-amt { font-weight:700; text-align:right; white-space:nowrap; }
+.pst-extra { grid-column:1 / -1; font-size:12.5px; color:var(--muted); overflow-wrap:anywhere; }
+.pst-list { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:8px; }
+.pst-row { display:flex; flex-direction:column; align-items:stretch; gap:4px; min-height:52px; padding:10px 12px; text-align:left; font:inherit; color:var(--text);
+  background:var(--surface); border:1px solid var(--border); border-radius:10px; cursor:pointer; min-width:0; }
+.pst-row:hover, .pst-row:focus-visible { border-color:var(--brand); }
+.pst-row-h { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 8px; }
+.pst-row-h b { min-width:0; overflow-wrap:anywhere; }
+.pst-row-s { font-size:12.5px; color:var(--muted); overflow-wrap:anywhere; }
+.pst-tag { font-size:11.5px; font-weight:700; padding:2px 8px; border-radius:999px; background:var(--st-later-soft); color:var(--st-later); white-space:nowrap; }
+.pst-tag.pst-now { background:var(--pos-soft); color:var(--pos); }
+.pst-find { margin:0 0 10px; }
+.pst-find input { width:100%; max-width:460px; min-height:44px; font-size:16px; box-sizing:border-box; }
+.pst-more { margin-top:10px; min-height:44px; }
+.pst-back { margin:0 0 10px; min-height:44px; text-transform:none; letter-spacing:0; }
+.pst-person-h { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin:0 0 6px; }
+.pst-person-h h3 { margin:0; font-size:19px; overflow-wrap:anywhere; min-width:0; }
+.pst-acct { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; margin:0 0 8px;
+  border-radius:10px; background:var(--surface-2); border:1px solid var(--border); font-size:14px; }
+.pst-acct span { min-width:0; overflow-wrap:anywhere; }
+.pst-acct .btn, .pst-linkbtn, .pst-link .btn, .pst-contact .btn, .pst-cardbtn { min-height:44px; display:inline-flex; align-items:center; text-transform:none; letter-spacing:0; }
+.pst-linkbtn { margin:0 0 10px; }
+.pst-link { display:flex; flex-direction:column; gap:6px; padding:10px 12px; margin:0 0 10px; border:1.5px dashed var(--border-strong); border-radius:10px; }
+.pst-link label { font-size:13px; font-weight:600; }
+.pst-link select { min-height:44px; font-size:16px; max-width:100%; }
+.pst-link-btns { display:flex; flex-wrap:wrap; gap:8px; }
+.pst-contact { display:flex; flex-wrap:wrap; gap:8px; margin:4px 0 6px; }
+.pst-contact .btn { text-decoration:none; max-width:100%; overflow-wrap:anywhere; }
+.pst-inline { font:inherit; color:var(--brand-ink); background:none; border:none; padding:6px 0; min-height:32px; cursor:pointer; text-decoration:underline; }
+.pst-card { border:1px solid var(--border); border-radius:10px; padding:10px 12px; margin:0 0 10px; background:var(--surface); min-width:0; }
+.pst-card-h { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:4px 10px; margin:0 0 6px; }
+.pst-card-h span { font-size:13.5px; color:var(--muted); }
+.pst-fact { display:grid; grid-template-columns:minmax(90px, 30%) minmax(0, 1fr); gap:8px; padding:3px 0; font-size:13.5px; }
+.pst-fact span:first-child { color:var(--muted); }
+.pst-fact span:last-child { overflow-wrap:anywhere; }
+.pst-vlist { margin-top:6px; border-top:1px solid var(--border); padding-top:2px; }
+.pst-line { font-size:13.5px; margin:2px 0; overflow-wrap:anywhere; }
+.pst-ul { margin:0 0 8px; padding-left:20px; font-size:13.5px; }
+.pst-sheet { margin-top:16px; border:1px solid var(--border); border-radius:10px; padding:0 12px 8px; }
+.pst-sheet > summary, .pst-word > summary { cursor:pointer; font-weight:700; min-height:44px; display:flex; align-items:center; }
+.pst-word { border-top:1px solid var(--border); }
+.pst-pre { white-space:pre-wrap; font-size:13px; margin:0 0 10px; overflow-wrap:anywhere; }
+.pst-cardline { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.pst-cardbtn { max-width:100%; text-align:left; white-space:normal; overflow-wrap:anywhere; }
+.snow-card.pst-flash { outline:3px solid var(--brand); outline-offset:2px; }
+@media (max-width:520px) {
+  .pst-seasons { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  .pst-list { grid-template-columns:minmax(0, 1fr); }
+  .pst-fact { grid-template-columns:minmax(0, 1fr); gap:0; }
+  .pst-fact span:first-child { font-size:12px; }
+}

@@ -281,6 +281,22 @@ service cloud.firestore {
       }
     }
 
+    // The winters on Jonah's snow spreadsheet, to look back at (snowpast.js;
+    // 30 Nov 2026: "dont add clients just make it so i can better view
+    // previous years and previous clients"). Each winter's clients with their
+    // prices and contact details, and what each snow day billed: read like an
+    // account's private half. 'sheet' (his notes and the pay written beside a
+    // winter) is the owner's alone. Written once from the sheet, by the
+    // owner. 'links' says by hand which of today's accounts a past client is:
+    // whoever changes the Snow tab and sees its prices, that map only.
+    match /snowPast/{docId} {
+      allow read:  if docId == 'sheet' ? isOwner() : (canSee('snowPrices') || canSee('billing'));
+      allow write: if isOwner()
+        || (docId == 'links' && canChange('snow') && (canSee('snowPrices') || canSee('billing'))
+            && request.resource.data.keys().hasOnly(['links', 'updatedAt', 'updatedBy'])
+            && request.resource.data.links is map && request.resource.data.links.size() <= 500);
+    }
+
     match /storms/{stormId} {
       allow read:  if isStaff();
       // Starting and running a storm is Snow; closing it for billing, and

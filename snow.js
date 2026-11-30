@@ -320,6 +320,8 @@
         // The property's bird's-eye map (snowmap.js): draw, open, or check Claude's draft.
         (window.YDSnowMap ? YDSnowMap.cardLine(id, a) : '') +
         (seesPrices ? '<div class="snow-price">' + esc(priceSummary(id)) + '</div>' : '') +
+        // Its winters on his old spreadsheet, to look back at (snowpast.js).
+        (seesPrices && window.YDSnowPast ? YDSnowPast.cardLine(id) : '') +
         (a.driveSqFt ? '<div class="snow-sq">' + a.driveSqFt + ' sq ft drive' +
           (a.walkSqFt ? ' · ' + a.walkSqFt + ' sq ft walks' : '') + '</div>' : '') +
       '</div>';
