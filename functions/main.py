@@ -666,7 +666,7 @@ def _digest(request, path, headers):
             return (json.dumps({"error": str(e)}), 401, json_headers)
         import googleads
         try:
-            return (json.dumps(googleads.check(_db)), 200, json_headers)
+            return (json.dumps(googleads.check(_db, body.get("query"))), 200, json_headers)
         except Exception as e:                          # noqa: BLE001
             print("google ads check failed:", e)
             return (json.dumps({"error": str(e)[:300]}), 500, json_headers)

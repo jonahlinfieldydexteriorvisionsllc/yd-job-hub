@@ -122,21 +122,34 @@ PROBES = {
     "leads": "SELECT local_services_lead.id, local_services_lead.lead_type, local_services_lead.category_id, "
              "local_services_lead.service_id, local_services_lead.creation_date_time, local_services_lead.lead_status, "
              "local_services_lead.lead_charged, local_services_lead.credit_details.credit_state, "
-             "local_services_lead.lead_feedback_submitted, local_services_lead.contact_details.phone_number, "
-             "local_services_lead.contact_details.consumer_name, local_services_lead.contact_details.email "
-             "FROM local_services_lead",
+             "local_services_lead.lead_feedback_submitted, local_services_lead.contact_details, "
+             "local_services_lead.locale, local_services_lead.note FROM local_services_lead",
     "conversations": "SELECT local_services_lead_conversation.id, local_services_lead_conversation.conversation_channel, "
                      "local_services_lead_conversation.participant_type, local_services_lead_conversation.lead, "
                      "local_services_lead_conversation.event_date_time, "
-                     "local_services_lead_conversation.phone_call_details.call_duration_millis "
+                     "local_services_lead_conversation.phone_call_details.call_duration_millis, "
+                     "local_services_lead_conversation.phone_call_details.call_recording_url, "
+                     "local_services_lead_conversation.message_details.text, "
+                     "local_services_lead_conversation.message_details.attachment_urls "
                      "FROM local_services_lead_conversation",
 }
 
 
-def check(db):
+ROWS_SHOWN = 200
+
+
+def check(db, query=None):
     """One look at what Google gives back, for setting this up: for each probe
     whether it worked, how many rows, which fields came, and a few counts.
-    No phone numbers or names leave here: only whether they are filled in."""
+    No phone numbers or names leave here: only whether they are filled in.
+    With `query` (a GAQL search, read only by its nature) the owner gets its
+    first ROWS_SHOWN rows as Google gave them, to see a field's real shape."""
+    if query:
+        try:
+            rows = search(db, str(query)[:4000])
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)[:600]}
+        return {"rows": len(rows), "first": rows[:ROWS_SHOWN]}
     out = {"version": VERSION}
     try:
         cust = customer(db)
