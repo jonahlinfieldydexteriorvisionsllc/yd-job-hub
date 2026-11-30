@@ -33,6 +33,7 @@ Sending:
 import base64
 import datetime
 import json
+import math
 import os
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -112,38 +113,129 @@ def _add_months(day, n):
     return datetime.date(y, m, min(day.day, last))
 
 
+_REPEAT_UNIT = {"daily": "day", "weekdays": "week", "weekly": "week", "biweekly": "week",
+                "monthly": "month", "yearly": "year"}
+REPEAT_MAX = 99
+MAX_STARTS = 5000
+
+
+def _js_day(d):
+    """Day of the week as JavaScript counts it: Sunday 0."""
+    return (d.weekday() + 1) % 7
+
+
+def _nth(d):
+    return (d.day + 6) // 7
+
+
+def _in_last_week(d):
+    import calendar as _cal
+    return d.day > _cal.monthrange(d.year, d.month)[1] - 7
+
+
+def _week_days(lst, own):
+    out = []
+    for x in lst if isinstance(lst, list) else []:
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or not float(x).is_integer():
+            continue
+        x = int(x)
+        if 0 <= x <= 6 and x not in out:
+            out.append(x)
+    return sorted(out) if out else [own]
+
+
+def _rule_of(ev):
+    """What an entry's repeat means. KEEP THE SAME as ruleOf() in calendar.js
+    (the fields are described there): {unit, every, days, by_weekday, last}
+    or None."""
+    rep = ev.get("repeat") or "none"
+    if rep == "none" or not ev.get("date"):
+        return None
+    custom = rep == "custom"
+    unit = (ev.get("repeatUnit") if ev.get("repeatUnit") in ("day", "week", "month", "year") else "week") \
+        if custom else _REPEAT_UNIT.get(rep)
+    if not unit:
+        return None
+    every = 2 if rep == "biweekly" else 1
+    if custom:
+        try:
+            n = int(math.floor(float(ev.get("repeatEvery"))))
+        except (TypeError, ValueError, OverflowError):
+            n = 0
+        every = min(n, REPEAT_MAX) if n >= 1 else 1
+    first = _parse_day(ev["date"])
+    rule = {"unit": unit, "every": every}
+    if unit == "week":
+        rule["days"] = [1, 2, 3, 4, 5] if rep == "weekdays" else _week_days(ev.get("repeatDays"), _js_day(first))
+    if unit == "month" and ev.get("repeatBy") == "weekday":
+        rule["by_weekday"] = True
+        rule["last"] = (ev.get("repeatNth") == -1 and _in_last_week(first)) or _nth(first) >= 5
+    return rule
+
+
+def _weekday_in_month(month, like, last):
+    """In month's month, the same weekday of the month as `like`: its 3rd
+    Tuesday, or with `last` the month's last Tuesday."""
+    import calendar as _cal
+    wd = like.weekday()
+    if last:
+        end_ = datetime.date(month.year, month.month, _cal.monthrange(month.year, month.month)[1])
+        return end_ - datetime.timedelta(days=(end_.weekday() - wd) % 7)
+    one = datetime.date(month.year, month.month, 1)
+    return one + datetime.timedelta(days=(wd - one.weekday()) % 7 + (_nth(like) - 1) * 7)
+
+
 def _starts_of(ev, start, end):
     """The days each repeat of an event starts on, up to `end` (the jump
-    ahead for long-running weekly repeats uses `start`). Same rules as
-    startsOf() in calendar.js: monthly and yearly repeats are counted from the
-    original date so the 31st does not drift to the 28th."""
+    ahead for long-running repeats uses `start`). Same rules as startsOf()
+    in calendar.js: monthly and yearly repeats are counted from the original
+    date so the 31st does not drift to the 28th; a weekly one falls only on
+    its days of the week, weeks Sunday to Saturday."""
     if not ev.get("date"):
         return []
     first = _parse_day(ev["date"])
-    rep = ev.get("repeat") or "none"
-    if rep == "none":
+    rule = _rule_of(ev)
+    if not rule:
         return [first] if first <= end else []
-    until = _parse_day(ev["repeatUntil"]) if ev.get("repeatUntil") else end
-    starts = []
-    step = {"weekly": 7, "biweekly": 14}.get(rep, 0)
-    months = {"monthly": 1, "yearly": 12}.get(rep, 0)
-    k, d = 0, first
-    if step and d < start:
-        jumps = (start - d).days // step - 1
-        if jumps > 0:
-            k = jumps
-            d = first + datetime.timedelta(days=k * step)
-    guard = 0
-    while d <= end and d <= until and guard < 1000:
-        starts.append(d)
-        k += 1
-        guard += 1
-        if step:
-            d = first + datetime.timedelta(days=k * step)
-        elif months:
-            d = _add_months(first, k * months)
-        else:
-            break
+    until = min(_parse_day(ev["repeatUntil"]), end) if ev.get("repeatUntil") else end
+    every, unit = rule["every"], rule["unit"]
+    starts, guard = [], 0
+    if unit == "day":
+        k = 0
+        if first < start:
+            jumps = (start - first).days // every - 1
+            if jumps > 0:
+                k = jumps
+        d = first + datetime.timedelta(days=k * every)
+        while d <= until and guard < MAX_STARTS:
+            starts.append(d)
+            k += 1
+            guard += 1
+            d = first + datetime.timedelta(days=k * every)
+    elif unit == "week":
+        w0 = first - datetime.timedelta(days=_js_day(first))
+        w = 0
+        if first < start:
+            w = (start - w0).days // 7 - 1
+            w = w - w % every if w > 0 else 0
+        ws = w0 + datetime.timedelta(weeks=w)
+        while ws <= until and guard < MAX_STARTS:
+            for n in rule["days"]:
+                d = ws + datetime.timedelta(days=n)
+                if first <= d <= until:
+                    starts.append(d)
+            w += every
+            guard += 1
+            ws = w0 + datetime.timedelta(weeks=w)
+    else:
+        months = 12 * every if unit == "year" else every
+        k, d = 0, first
+        while d <= until and guard < MAX_STARTS:
+            starts.append(d)
+            k += 1
+            guard += 1
+            m = _add_months(first, k * months)
+            d = _weekday_in_month(m, first, rule["last"]) if rule.get("by_weekday") else m
     return starts
 
 
@@ -212,7 +304,7 @@ def _occurrences(ev, start, end):
     return out
 
 
-REPEATS = ("weekly", "biweekly", "monthly", "yearly")     # the repeats _starts_of steps through
+REPEATS = ("daily", "weekdays", "weekly", "biweekly", "monthly", "yearly", "custom")     # the repeats _starts_of steps through
 
 
 def events_near(cal_ref, first, last):

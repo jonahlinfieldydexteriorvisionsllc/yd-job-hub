@@ -5241,6 +5241,27 @@
     .cal-placepick { grid-template-columns:repeat(3, minmax(0, 1fr)); }
     .cal-placepick-b { justify-content:center; text-align:center; padding:7px 8px; }
   }
+  /* How it repeats (calendar.js drawRepeat): the ways as buttons, three to a
+     row on a phone, then the details of the one lit -- every how many, the
+     days of the week (all seven in one row), the day of the month. */
+  .cal-reppick, .cal-repunit, .cal-repmonth { display:grid; grid-template-columns:repeat(auto-fill, minmax(124px, 1fr)); gap:7px; }
+  .cal-rep-b { --c:#4a5568; --ink:#fff; justify-content:center; text-align:center; padding:7px 8px; min-width:0; }
+  .cal-rep-every { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:10px; }
+  .cal-rep-every > span, .cal-rep-sub { font-size:13px; font-weight:600; color:var(--muted); }
+  .cal-rep-every input { width:76px; min-height:44px; font-size:16px; text-align:center; }
+  .cal-rep-every .cal-repunit { flex:1 1 250px; grid-template-columns:repeat(4, minmax(0, 1fr)); }
+  .cal-repdays { margin-top:10px; }
+  .cal-repdays-row { display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); gap:5px; margin-top:5px; }
+  .cal-repdays-row .cal-rep-b { padding:7px 0; font-size:13px; }
+  .cal-repmonth { margin-top:10px; grid-template-columns:repeat(auto-fill, minmax(180px, 1fr)); }
+  .cal-rep-until { margin:10px 0 0; }
+  .cal-rep-says { margin-top:8px; }
+  .cal-rep-says:empty { display:none; }
+  @media (max-width:720px) {
+    .cal-reppick { grid-template-columns:repeat(3, minmax(0, 1fr)); }
+    .cal-repmonth { grid-template-columns:1fr; }
+    .cal-rep-every .cal-repunit { flex-basis:100%; }
+  }
   /* A tag's usual place, in Manage → Edit. */
   .cc-tag-place { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:13px; }
   .cc-tag-place > span { color:var(--muted); }

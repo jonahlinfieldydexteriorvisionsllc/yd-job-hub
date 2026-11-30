@@ -115,9 +115,21 @@
 
   const PALETTE = ['#2f6fd6', '#1a9c8c', '#2f8f5b', '#8bb22a', '#e0a526',
                    '#e07b24', '#d64545', '#d94f8a', '#8e5bc7', '#66418f', '#6b7a8f'];
-  const REPEAT = { none: 'Does not repeat', weekly: 'Every week', biweekly: 'Every 2 weeks',
-                   monthly: 'Every month', yearly: 'Every year' };
+  // How an entry repeats (Jonah, 30 Nov 2026: "add items to the calendar and
+  // mark them recurring and select if they're weekly, daily, monthly, yearly
+  // etc."): a button each in the editor (drawRepeat). `custom` is "Other…":
+  // every so many days, weeks, months or years. What each one means is
+  // ruleOf; the server reads them the same way (digest.py _rule_of).
+  const REPEAT = { none: 'Doesn’t repeat', daily: 'Every day', weekdays: 'Every weekday', weekly: 'Every week',
+                   biweekly: 'Every 2 weeks', monthly: 'Every month', yearly: 'Every year', custom: 'Other…' };
+  const REPEAT_UNIT = { daily: 'day', weekdays: 'week', weekly: 'week', biweekly: 'week', monthly: 'month', yearly: 'year' };
+  const UNIT_WORDS = { day: ['day', 'days'], week: ['week', 'weeks'], month: ['month', 'months'], year: ['year', 'years'] };
+  // The repeat's details beside `repeat` and `repeatUntil` (ruleOf).
+  const REPEAT_FIELDS = ['repeatEvery', 'repeatUnit', 'repeatDays', 'repeatBy', 'repeatNth'];
+  const REPEAT_MAX = 99;          // "every 99 weeks" at most
+  const MAX_STARTS = 5000;        // a guard: no window holds more dates of one entry
   const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
   // ------------------------------------------------------------------- views
   //
@@ -496,30 +508,139 @@
   }
 
 
-  // The days each repeat of an event starts on, up to `to`.
+  // What an entry's repeat means, however it was saved:
+  //   { unit: 'day' | 'week' | 'month' | 'year', every: how many of them,
+  //     days: [0-6] (weeks only: the days of the week, Sunday 0),
+  //     byWeekday, last (months only: "the 3rd Tuesday", or the last one) }
+  // or null when it does not repeat (a repeat this version does not know
+  // shows on its own date only, as it always did). The fields:
+  //   repeat        none | daily | weekdays | weekly | biweekly | monthly |
+  //                 yearly | custom
+  //   repeatEvery   custom only: every this many (1-99)
+  //   repeatUnit    custom only: day | week | month | year
+  //   repeatDays    weeks: the days of the week, when more than (or other
+  //                 than) the first date's own -- "Mon, Wed and Fri"
+  //   repeatBy      months: 'weekday' = the same weekday of the month as
+  //                 the first date (its 3rd Tuesday); absent = the same date
+  //   repeatNth     -1 = the LAST such weekday (only when the first date is
+  //                 in its month's last seven days)
+  // KEEP digest.py _rule_of THE SAME: the reminders and summaries read it.
+  const dayNum = s => parseDay(s).getDay();
+  const nthOf = s => Math.ceil(parseDay(s).getDate() / 7);
+  function inLastWeek(s) {
+    const d = parseDay(s);
+    return d.getDate() > new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - 7;
+  }
+  // The days of the week a weekly repeat falls on; none given = the first
+  // date's own. Only whole numbers 0-6 count.
+  function weekDaysOf(list, own) {
+    const out = [];
+    (Array.isArray(list) ? list : []).forEach(d => {
+      if (typeof d === 'number' && Number.isInteger(d) && d >= 0 && d <= 6 && out.indexOf(d) === -1) out.push(d);
+    });
+    return out.length ? out.sort((a, b) => a - b) : [own];
+  }
+  function ruleOf(ev) {
+    const rep = (ev && ev.repeat) || 'none';
+    if (rep === 'none' || !ev.date) return null;
+    const custom = rep === 'custom';
+    const unit = custom ? (UNIT_WORDS[ev.repeatUnit] ? ev.repeatUnit : 'week') : REPEAT_UNIT[rep];
+    if (!unit) return null;
+    const n = Math.floor(Number(ev.repeatEvery));
+    const every = custom ? (Number.isFinite(n) && n >= 1 ? Math.min(n, REPEAT_MAX) : 1) : rep === 'biweekly' ? 2 : 1;
+    const r = { unit: unit, every: every };
+    if (unit === 'week') r.days = rep === 'weekdays' ? [1, 2, 3, 4, 5] : weekDaysOf(ev.repeatDays, dayNum(ev.date));
+    if (unit === 'month' && ev.repeatBy === 'weekday') {
+      r.byWeekday = true;
+      // A 5th Tuesday is in only some months: from the 29th on it is the last.
+      r.last = (ev.repeatNth === -1 && inLastWeek(ev.date)) || nthOf(ev.date) >= 5;
+    }
+    return r;
+  }
+  // In the month of `month` (any date in it), the day that is the same
+  // weekday of the month as `like` is in its own: its 3rd Tuesday -- or,
+  // with `last`, the month's last Tuesday.
+  function weekdayInMonth(month, like, last) {
+    const m = parseDay(month), wd = dayNum(like);
+    const y = m.getFullYear(), mo = m.getMonth();
+    if (last) {
+      const end = new Date(y, mo + 1, 0);
+      end.setDate(end.getDate() - ((end.getDay() - wd + 7) % 7));
+      return dayOf(end);
+    }
+    const first = new Date(y, mo, 1);
+    return dayOf(new Date(y, mo, 1 + ((wd - first.getDay() + 7) % 7) + (nthOf(like) - 1) * 7));
+  }
+  // The days each repeat of an event starts on, up to `to`. The first date
+  // is a date of it, except that a weekly repeat falls only on its days of
+  // the week (started on a Tuesday for Mon/Wed/Fri, its first is Wednesday).
+  // Months and years are counted from the first date each time, so an entry
+  // on the 31st lands on the last day of short months and then returns to
+  // the 31st, rather than drifting to the 28th forever.
   function startsOf(ev, from, to) {
     if (!ev.date) return [];
-    const rep = ev.repeat || 'none';
-    if (rep === 'none') return ev.date <= to ? [ev.date] : [];
+    const r = ruleOf(ev);
+    if (!r) return ev.date <= to ? [ev.date] : [];
+    const until = ev.repeatUntil && ev.repeatUntil < to ? ev.repeatUntil : to;
     const starts = [];
-    const until = ev.repeatUntil || to;
-    // Monthly and yearly repeats are counted from the original date each
-    // time, so an event on the 31st lands on the last day of short months
-    // and then returns to the 31st, rather than drifting to the 28th forever.
-    const step = rep === 'weekly' ? 7 : rep === 'biweekly' ? 14 : 0;
-    const months = rep === 'monthly' ? 1 : rep === 'yearly' ? 12 : 0;
-    let d = ev.date, k = 0, guard = 0;
-    // Skip ahead cheaply for weekly repeats that began long ago.
-    if (step && d < from) {
-      const jumps = Math.floor(daysBetween(d, from) / step) - 1;
-      if (jumps > 0) { k = jumps; d = addDays(ev.date, k * step); }
-    }
-    while (d <= to && d <= until && guard++ < 1000) {
-      starts.push(d);
-      k++;
-      d = step ? addDays(ev.date, k * step) : months ? addMonths(ev.date, k * months) : '9999';
+    let guard = 0;
+    if (r.unit === 'day') {
+      // Skip ahead cheaply when it began long ago.
+      let k = 0;
+      if (ev.date < from) {
+        const jumps = Math.floor(daysBetween(ev.date, from) / r.every) - 1;
+        if (jumps > 0) k = jumps;
+      }
+      for (let d = addDays(ev.date, k * r.every); d <= until && guard++ < MAX_STARTS; d = addDays(ev.date, ++k * r.every)) {
+        starts.push(d);
+      }
+    } else if (r.unit === 'week') {
+      // Weeks run Sunday to Saturday, counted from the first date's week:
+      // every 2 weeks is that week, the one after next, and so on.
+      const w0 = weekStart(ev.date);
+      let w = 0;
+      if (ev.date < from) {
+        w = Math.floor(daysBetween(w0, from) / 7) - 1;
+        w = w > 0 ? w - w % r.every : 0;
+      }
+      for (let ws = addDays(w0, w * 7); ws <= until && guard++ < MAX_STARTS; w += r.every, ws = addDays(w0, w * 7)) {
+        r.days.forEach(n => {
+          const d = addDays(ws, n);
+          if (d >= ev.date && d <= until) starts.push(d);
+        });
+      }
+    } else {
+      const months = r.unit === 'year' ? 12 * r.every : r.every;
+      let d = ev.date, k = 0;
+      while (d <= until && guard++ < MAX_STARTS) {
+        starts.push(d);
+        k++;
+        const m = addMonths(ev.date, k * months);
+        d = r.byWeekday ? weekdayInMonth(m, ev.date, r.last) : m;
+      }
     }
     return starts;
+  }
+  // "Mon, Wed and Fri".
+  function andWords(list) {
+    return list.length < 2 ? list.join('') : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1];
+  }
+  const ordinal = n => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+  // An entry's repeat in words: "Every week on Mon, Wed and Fri", "Every 3
+  // months on the last Monday", "Every year on Nov 30". '' when it doesn't.
+  function repeatWords(ev) {
+    const r = ruleOf(ev);
+    if (!r) return '';
+    if (ev.repeat === 'weekdays') return 'Every weekday (Mon–Fri)';
+    const d = parseDay(ev.date);
+    let s = r.every === 1 ? 'Every ' + UNIT_WORDS[r.unit][0] : 'Every ' + r.every + ' ' + UNIT_WORDS[r.unit][1];
+    if (r.unit === 'week') s += ' on ' + andWords(r.days.map(n => WEEKDAYS[n]));
+    if (r.unit === 'month') {
+      s += r.byWeekday ? ' on the ' + (r.last ? 'last' : ordinal(nthOf(ev.date))) + ' ' + WEEKDAY_NAMES[d.getDay()]
+        : ' on the ' + ordinal(d.getDate()) + (d.getDate() > 28 ? ' (the last day in shorter months)' : '');
+    }
+    if (r.unit === 'year') s += ' on ' + d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return s;
   }
   const spanOf = ev => (ev.endDate && ev.endDate > ev.date ? daysBetween(ev.date, ev.endDate) : 0);
   // Every day an event covers within [from, to], with the day its repeat
@@ -1822,7 +1943,7 @@
         '<div class="cal-detail-cal"><span class="cal-dot"></span>' + esc(cal.name) + '</div>' +
         '<div class="cal-detail-when">' + longDay(o.day || ev.date) + ' · ' + esc(when) +
           (ev.endDate && ev.endDate > ev.date ? '<br><span class="muted">' + shortDay(ev.date) + ' to ' + shortDay(ev.endDate) + '</span>' : '') +
-          (isRepeating(base) ? '<br><span class="muted">' + REPEAT[base.repeat] +
+          (isRepeating(base) ? '<br><span class="muted">' + esc(repeatWords(base) || 'Repeats') +
             (base.repeatUntil ? ' until ' + shortDay(base.repeatUntil) : '') +
             (o.changed ? ' · changed for this date' : '') + '</span>' : '') +
         '</div>' +
@@ -1903,8 +2024,9 @@
     if (!list.length) { showToast('Calendars are still loading'); return; }
     const base = editing.eventId ? (events[editing.calId] || {})[editing.eventId] || {} : {};
     // A repeat is edited as the date that was opened: its own day, and
-    // whatever was changed for it.
+    // whatever was changed for it. How it repeats is the series' own.
     const ev = editing.occ && editing.occ.ev ? editing.occ.ev : base;
+    edRep = repStateOf(base);
     const calId = editing.calId || (lastCal && cals[lastCal] ? lastCal : list[0].id);
     const crew = crewPeople();
     const chosen = new Set((ev.crew || []).map(c => c.uid));
@@ -1939,8 +2061,8 @@
           ' oninput="calTitleChanged()"></div>' +
       '<div class="grid g2">' +
         '<div class="field"><span class="label">Date</span>' +
-          '<input type="date" id="evDate" value="' + esc(ev.date || editing.date || today()) + '" onchange="calEvDayDraw()"></div>' +
-        '<div class="field"><span class="label">Until (for more than one day)</span>' +
+          '<input type="date" id="evDate" value="' + esc(ev.date || editing.date || today()) + '" onchange="calEvDayDraw(); calRepeatDraw()"></div>' +
+        '<div class="field"><span class="label">Last day (if it runs over several days)</span>' +
           '<input type="date" id="evEnd" value="' + esc(ev.endDate || '') + '"></div>' +
       '</div>' +
       '<label class="chk"><input type="checkbox" id="evAllDay"' + (allDay ? ' checked' : '') +
@@ -1950,6 +2072,23 @@
           '<input type="time" id="evTime" value="' + esc(startT) + '" data-was="' + esc(startT) + '" onchange="calStartMoved(); calRemindHint(); calPlaceFollow()"></div>' +
         '<div class="field"><span class="label">Ends</span>' +
           '<input type="time" id="evEndTime" value="' + esc(endT) + '"></div>' +
+      '</div>' +
+      // How it repeats, right under when it is, as in Google Calendar: a
+      // button for each way (drawRepeat), then the details of the one lit --
+      // every how many, which days of the week, which day of the month --
+      // and "Repeat until". It was a list near the foot of the form, with no
+      // "every day" in it.
+      '<div class="field cal-rep" id="evRepeatField"><span class="label">Repeats</span>' +
+        '<div class="cal-reppick" id="evRepChoices" role="group" aria-label="Repeats"></div>' +
+        '<div class="cal-rep-every" id="evRepEvery" hidden><span>Every</span>' +
+          '<input type="number" id="evRepN" min="1" max="' + REPEAT_MAX + '" step="1" inputmode="numeric" value="' + esc(String(edRep.every)) + '"' +
+            ' oninput="calRepEvery()" onfocus="this.select()" aria-label="Every how many">' +
+          '<div class="cal-repunit" id="evRepUnits"></div></div>' +
+        '<div class="cal-repdays" id="evRepDays" hidden></div>' +
+        '<div class="cal-repmonth" id="evRepMonth" hidden></div>' +
+        '<div class="field cal-rep-until" id="evUntilField" hidden><span class="label">Repeat until (optional)</span>' +
+          '<input type="date" id="evUntil" value="' + esc(base.repeatUntil || '') + '" onchange="calRepSays()"></div>' +
+        '<div class="hint cal-rep-says" id="evRepSays"></div>' +
       '</div>' +
       '<div class="field"><span class="label">Calendar</span><div class="cal-pickcal">' +
         list.map(c => '<label class="cal-pickcal-item" style="--c:' + safeColor(c.color) + '">' +
@@ -1982,13 +2121,6 @@
         jobs.map(j => '<option value="' + esc(j._id) + '"' + (j._id === ev.jobId ? ' selected' : '') + '>' +
           esc(jobPickName(j)) + '</option>').join('') + ownJob +
       '</select></div>' +
-      '<div class="grid g2">' +
-        '<div class="field"><span class="label">Repeats</span><select id="evRepeat">' +
-          Object.keys(REPEAT).map(r => '<option value="' + r + '"' + ((base.repeat || 'none') === r ? ' selected' : '') + '>' +
-            REPEAT[r] + '</option>').join('') + '</select></div>' +
-        '<div class="field"><span class="label">Repeat until (optional)</span>' +
-          '<input type="date" id="evUntil" value="' + esc(base.repeatUntil || '') + '"></div>' +
-      '</div>' +
       // A pop-up on the phone, like Google Calendar's. "Usual" goes by what it
       // is (remind.js) to everyone with automatic reminders on; a set time
       // goes to whoever sets it and to the crew on it.
@@ -2014,11 +2146,194 @@
     calCalChanged();
     calRemindHint();
     calTypeNote();
+    drawRepeat();
     // One left on My work from before (10 Nov 2026): over to the Crew
     // schedule as it opens, saying why, rather than only on Save.
     pickupToCrew();
     drawEvDay();
   }
+
+  // ------------------------------------------------- the editor's repeat
+  //
+  // Which button is lit and its details, while the editor is open; read
+  // back on Save by repRecord. `days` are the days of the week tapped
+  // (`picked`): until one is tapped, a weekly repeat is on the start date's
+  // own day and follows the date if it is changed. `month`: 'date' (the
+  // 15th), 'nth' (the 3rd Tuesday) or 'last' (the last Tuesday).
+  let edRep = null;
+  function repStateOf(ev) {
+    const rep = REPEAT[ev.repeat] ? ev.repeat : 'none';
+    const r = ruleOf(Object.assign({}, ev, { repeat: rep }));
+    const own = r && r.unit === 'week' && rep !== 'weekdays' && Array.isArray(ev.repeatDays) && ev.repeatDays.length;
+    return {
+      repeat: rep,
+      every: r ? r.every : 1,
+      unit: r ? r.unit : 'week',
+      days: own ? r.days.slice() : [],
+      picked: !!own,
+      month: r && r.byWeekday ? (r.last ? 'last' : 'nth') : 'date',
+    };
+  }
+  const repEveryOf = s => {
+    const n = Number(s.every);
+    return Number.isInteger(n) && n >= 1 && n <= REPEAT_MAX ? n : null;
+  };
+  // The month button lit for the start date: a 5th Tuesday can only be the
+  // last one, and "the last" only fits a date in its month's last week.
+  function monthMode(s, date) {
+    if (s.month === 'date') return 'date';
+    if (s.month === 'last' && inLastWeek(date)) return 'last';
+    return nthOf(date) <= 4 ? 'nth' : 'last';
+  }
+  // The repeat fields to save, from the buttons -- all of them, null when
+  // not used: a save merges, so one left out would keep its old value.
+  // "Other…" that is one of the buttons is saved as that button (every 1
+  // week is Every week).
+  function repRecord(date) {
+    const out = { repeat: 'none', repeatEvery: null, repeatUnit: null, repeatDays: null, repeatBy: null, repeatNth: null };
+    const s = edRep;
+    if (!s || !REPEAT[s.repeat] || s.repeat === 'none' || !date) return out;
+    let rep = s.repeat, unit = REPEAT_UNIT[rep];
+    if (rep === 'custom') {
+      unit = UNIT_WORDS[s.unit] ? s.unit : 'week';
+      const n = repEveryOf(s) || 1;
+      const same = n === 1 ? { day: 'daily', week: 'weekly', month: 'monthly', year: 'yearly' }[unit]
+        : n === 2 && unit === 'week' ? 'biweekly' : '';
+      if (same) rep = same;
+      else { out.repeatEvery = n; out.repeatUnit = unit; }
+    }
+    out.repeat = rep;
+    if (unit === 'week' && rep !== 'weekdays' && s.picked && s.days.length) {
+      const days = weekDaysOf(s.days, dayNum(date));
+      if (!(days.length === 1 && days[0] === dayNum(date))) out.repeatDays = days;
+    }
+    if (unit === 'month' && s.month !== 'date') {
+      out.repeatBy = 'weekday';
+      if (monthMode(s, date) === 'last') out.repeatNth = -1;
+    }
+    return out;
+  }
+  // An entry's repeat as the buttons would save it.
+  function repFieldsOf(ev) {
+    const keep = edRep;
+    edRep = repStateOf(ev);
+    const out = repRecord(ev.date);
+    edRep = keep;
+    return out;
+  }
+  const repShow = (id, on) => { const x = el(id); if (x) x.hidden = !on; };
+  function repBtn(on, label, call, aria) {
+    return '<button type="button" class="cal-tagpick-b cal-rep-b' + (on ? ' on' : '') + '" aria-pressed="' + on + '"' +
+      (aria ? ' aria-label="' + esc(aria) + '"' : '') + ' onclick="' + call + '">' + label + '</button>';
+  }
+  function drawRepeat() {
+    const box = el('evRepChoices');
+    if (!box || !edRep) return;
+    const s = edRep, date = val('evDate') || today();
+    box.innerHTML = Object.keys(REPEAT).map(k => repBtn(s.repeat === k, esc(REPEAT[k]), 'calRepPick(\'' + k + '\')')).join('');
+    const custom = s.repeat === 'custom';
+    const unit = custom ? (UNIT_WORDS[s.unit] ? s.unit : 'week') : REPEAT_UNIT[s.repeat] || '';
+    repShow('evRepEvery', custom);
+    if (custom) {
+      el('evRepUnits').innerHTML = ['day', 'week', 'month', 'year'].map(u =>
+        repBtn(unit === u, UNIT_WORDS[u][1].replace(/^./, c => c.toUpperCase()), 'calRepUnit(\'' + u + '\')')).join('');
+    }
+    // Which days of the week: the start date's own until others are tapped.
+    const weekDays = unit === 'week' && s.repeat !== 'weekdays';
+    repShow('evRepDays', weekDays);
+    if (weekDays) {
+      const lit = s.picked ? s.days : [dayNum(date)];
+      el('evRepDays').innerHTML = '<span class="cal-rep-sub">On these days — tap to add or take one off</span><div class="cal-repdays-row">' +
+        WEEKDAYS.map((w, n) => repBtn(lit.indexOf(n) !== -1, w, 'calRepDay(' + n + ')', WEEKDAY_NAMES[n])).join('') + '</div>';
+    }
+    // Which day of the month, as worded for the start date.
+    repShow('evRepMonth', unit === 'month');
+    if (unit === 'month') {
+      const d = parseDay(date), mode = monthMode(s, date), wd = WEEKDAY_NAMES[d.getDay()];
+      el('evRepMonth').innerHTML = repBtn(mode === 'date', 'On the ' + ordinal(d.getDate()), 'calRepMonth(\'date\')') +
+        (nthOf(date) <= 4 ? repBtn(mode === 'nth', 'On the ' + ordinal(nthOf(date)) + ' ' + wd, 'calRepMonth(\'nth\')') : '') +
+        (inLastWeek(date) ? repBtn(mode === 'last', 'On the last ' + wd, 'calRepMonth(\'last\')') : '');
+    }
+    repShow('evUntilField', s.repeat !== 'none');
+    calRepSays();
+  }
+  window.calRepeatDraw = drawRepeat;
+  // What it will do, in words, under the buttons -- and when the first date
+  // is not the date above (a weekly repeat started on a day it isn't on).
+  window.calRepSays = function () {
+    const says = el('evRepSays');
+    if (!says || !edRep) return;
+    const date = val('evDate');
+    if (!date || edRep.repeat === 'none') { says.textContent = ''; return; }
+    if (edRep.repeat === 'custom' && !repEveryOf(edRep)) { says.textContent = 'Type how often — every 1 to ' + REPEAT_MAX; return; }
+    const until = val('evUntil');
+    const ev = Object.assign({ date: date, repeatUntil: until || null }, repRecord(date));
+    let words = repeatWords(ev) + (until ? ', until ' + shortDay(until) : ''), move = '';
+    if (until && until < date) words = '"Repeat until" is before the start date';
+    else {
+      const first = startsOf(ev, date, addDays(date, 7 * (REPEAT_MAX + 1)))[0];
+      // Only for a new repeat or one being changed: one date of a series
+      // moved to another day is that date moving (onSetDays).
+      const saved = editing && editing.eventId && editing.occ ? (events[editing.calId] || {})[editing.eventId] : null;
+      const fresh = !saved || JSON.stringify(repRecord(date)) !== JSON.stringify(repFieldsOf(saved));
+      if (!first) words += '. No date falls on or before "Repeat until", so it would never show.';
+      else if (first !== date && fresh) {
+        // Its own button, not done for him: the Date box is his to change.
+        words += '. ' + WEEKDAY_NAMES[dayNum(date)] + ' isn’t one of its days, so the first date is ' + shortDay(first) + '.';
+        move = ' <button type="button" class="btn btn-sm cal-rep-move" onclick="calRepStartOn(\'' + first + '\')">Start on ' +
+          esc(shortDay(first)) + ' instead</button>';
+      }
+    }
+    says.innerHTML = esc(words) + move;
+  };
+  // The Date box moved to the repeat's first real date.
+  window.calRepStartOn = function (day) {
+    const box = el('evDate');
+    if (!box || !/^\d{4}-\d\d-\d\d$/.test(day)) return;
+    box.value = day;
+    if (window.calEvDayDraw) window.calEvDayDraw();
+    drawRepeat();
+  };
+  window.calRepPick = function (k) {
+    if (!edRep || !REPEAT[k]) return;
+    if (k === 'custom' && edRep.repeat !== 'custom') {
+      // "Other…" starts from the button lit: Every week is every 1 week.
+      const r = ruleOf({ repeat: edRep.repeat, date: val('evDate') || today() });
+      if (r) { edRep.unit = r.unit; edRep.every = r.every; }
+      if (edRep.repeat === 'weekdays') { edRep.days = [1, 2, 3, 4, 5]; edRep.picked = true; }
+      if (el('evRepN')) el('evRepN').value = edRep.every;
+    }
+    edRep.repeat = k;
+    drawRepeat();
+  };
+  window.calRepUnit = function (u) {
+    if (!edRep || !UNIT_WORDS[u]) return;
+    edRep.unit = u;
+    drawRepeat();
+  };
+  window.calRepEvery = function () {
+    if (!edRep || !el('evRepN')) return;
+    edRep.every = el('evRepN').value;
+    window.calRepSays();
+  };
+  window.calRepDay = function (n) {
+    const date = val('evDate');
+    if (!edRep || !date) return;
+    if (!edRep.picked) { edRep.days = [dayNum(date)]; edRep.picked = true; }
+    const i = edRep.days.indexOf(n);
+    if (i === -1) edRep.days.push(n); else edRep.days.splice(i, 1);
+    if (!edRep.days.length) {
+      // Every day taken off: it is back on the start date's own day.
+      edRep.picked = false;
+      showToast('It needs at least one day — back on ' + WEEKDAY_NAMES[dayNum(date)] + ', the start date’s day');
+    }
+    drawRepeat();
+  };
+  window.calRepMonth = function (m) {
+    if (!edRep || ['date', 'nth', 'last'].indexOf(m) === -1) return;
+    edRep.month = m;
+    drawRepeat();
+  };
   // The tag buttons for the calendar picked: just each one's name. What it
   // is and whether it has a set time are two separate questions -- a pickup
   // can be at 9:00 or any time that day -- answered by two separate boxes.
@@ -2442,22 +2757,27 @@
     const date = val('evDate');
     if (!date) { showToast('Pick a date'); return null; }
     const end = val('evEnd');
-    if (end && end < date) { showToast('"Until" is before the start date'); return null; }
+    if (end && end < date) { showToast('"Last day" is before the start date'); return null; }
     const allDay = el('evAllDay').checked;
     // A repeat that stops before it starts would save and then never show
     // up anywhere, which looks exactly like the entry being lost.
-    const repeat = val('evRepeat') || 'none';
-    const until = val('evUntil');
+    if (edRep && edRep.repeat === 'custom' && !repEveryOf(edRep)) {
+      showToast('Type how often it repeats — every 1 to ' + REPEAT_MAX); return null;
+    }
+    const rr = repRecord(date);
+    const repeat = rr.repeat;
+    // "Repeat until" is only for a repeat (its box is hidden otherwise).
+    const until = repeat !== 'none' ? val('evUntil') : '';
     if (repeat !== 'none' && until && until < date) {
       showToast('"Repeat until" is before the start date'); return null;
     }
-    // Times are on the same day unless "Until" says otherwise, so work that
+    // Times are on the same day unless "Last day" says otherwise, so work that
     // runs past midnight is entered with an end date rather than refused.
     // Ending at 12:00 am is ending at midnight, the same day.
     const startT = allDay ? '' : val('evTime');
     const endT = allDay ? '' : val('evEndTime');
     if (startT && endT && endT < startT && endT !== '00:00' && !(end && end > date)) {
-      showToast('"Ends" is before "Starts" — for work past midnight, set "Until" to the next day'); return null;
+      showToast('"Ends" is before "Starts" — for work past midnight, set "Last day" to the next day'); return null;
     }
     const crew = crewPeople();
     // Someone on it with no box on this screen stays on it: a crew member
@@ -2478,6 +2798,11 @@
       endTime: endT || null,
       repeat: repeat,
       repeatUntil: until || null,
+      repeatEvery: rr.repeatEvery,
+      repeatUnit: rr.repeatUnit,
+      repeatDays: rr.repeatDays,
+      repeatBy: rr.repeatBy,
+      repeatNth: rr.repeatNth,
       jobId: theJob ? theJob._id : null,
       jobName: theJob ? (theJob.customerName || 'Untitled job') : null,
       address: val('evAddr'),
@@ -2540,17 +2865,35 @@
     if (isRepeating(base) && ed.occ) {
       // A different calendar, repeat or reminder is about the series, not
       // one date of it.
-      const r = first.rec;
-      const ruleChanged = first.calId !== ed.calId || r.repeat !== (base.repeat || 'none') ||
-        (r.repeatUntil || null) !== (base.repeatUntil || null) ||
+      // How it repeats, compared as the buttons would save it, so an entry
+      // saved some other way that means the same is not "changed".
+      const r = first.rec, was = repFieldsOf(base);
+      const repeatChanged = r.repeat !== was.repeat ||
+        (r.repeatUntil || null) !== (base.repeatUntil || null) || REPEAT_FIELDS.some(k => !same(r[k], was[k]));
+      const ruleChanged = first.calId !== ed.calId || repeatChanged ||
         r.hasReminder !== !!base.hasReminder || (r.remindMins == null ? null : r.remindMins) !== (base.remindMins == null ? null : base.remindMins) ||
         !!r.noReminder !== !!base.noReminder;
-      askScope('Save the change to', ruleChanged ? ['following', 'all'] : ['one', 'following', 'all'], scope => {
+      // A date of a repeat on set days moved to another day, and nothing
+      // else about the series changed: that date only (onSetDays).
+      // Anything else changed with it is for that date too, so then it asks.
+      const setDayMove = !ruleChanged && onSetDays(base) && r.date !== o.ev.date;
+      const blank = v => (v === '' || v == null || (Array.isArray(v) && !v.length) ? null : v);
+      if (setDayMove && OCC_FIELDS.every(k => k === 'date' || k === 'endDate' || same(blank(r[k]), blank(o.ev[k])))) {
+        applyChange(ed.calId, base, o, r, 'one', first.calId);
+        done(r, first.calId);
+        showToast('Moved this date only — ' + shortDay(r.date) + ' (' + repeatWords(base) + ')');
+        return;
+      }
+      // Saying why the other choices aren't there.
+      const note = setDayMove ? 'Moved to another day, so this can only be for this date: it repeats on set days.'
+        : !ruleChanged ? '' : repeatChanged ? 'How it repeats changed, so the change can’t be for this one date.'
+        : 'A different calendar or reminder can’t be for this one date.';
+      askScope('Save the change to', setDayMove ? ['one'] : ruleChanged ? ['following', 'all'] : ['one', 'following', 'all'], scope => {
         const now = readEditor(ed);
         if (!now) { calScope(''); return; }
         applyChange(ed.calId, base, o, now.rec, scope, now.calId);
         done(now.rec, now.calId);
-      }, true);
+      }, true, note);
       return;
     }
     applyChange(ed.calId, base, o, first.rec, 'all', first.calId);
@@ -2592,9 +2935,11 @@
   const SCOPES = { one: 'This date only', following: 'This date and the ones after', all: 'Every date' };
   // `inline`: asked at the foot of the editor, so Cancel goes back to what
   // was typed; otherwise in its own window (after a drag).
-  function askScope(what, opts, then, inline) {
+  // `note`: a line under the question.
+  function askScope(what, opts, then, inline, note) {
     pending = then;
     const html = '<div class="cal-scope"><div class="cal-scope-q">' + esc(what) + ' — which dates?</div>' +
+      (note ? '<div class="hint cal-scope-note">' + esc(note) + '</div>' : '') +
       opts.map((s, i) => '<button class="btn' + (i ? '' : ' btn-filled') + '" onclick="calScope(\'' + s + '\')">' + SCOPES[s] + '</button>').join('') +
       '<button class="btn btn-sm" onclick="calScope(\'\')">Cancel</button></div>';
     if (inline && el('evActions')) el('evActions').innerHTML = html;
@@ -2636,7 +2981,19 @@
   const live = ex => { const out = {}; Object.keys(ex || {}).forEach(k => { if (ex[k]) out[k] = ex[k]; }); return Object.keys(out).length ? out : null; };
 
   const same = (x, y) => JSON.stringify(x == null ? null : x) === JSON.stringify(y == null ? null : y);
-  const isStep = ev => ev.repeat === 'weekly' || ev.repeat === 'biweekly';
+  // A repeat on set days -- every day, every weekday, or days of the week
+  // picked: one of its dates moved to another day can only be that date
+  // moved. Moving the whole series a day would change nothing (every day is
+  // still every day), or move days that were picked on the buttons; which
+  // days it is on is changed with those buttons (review, 30 Nov 2026).
+  function onSetDays(ev) {
+    const r = ruleOf(ev);
+    return !!r && (ev.repeat === 'weekdays' || (r.unit === 'day' && r.every === 1) ||
+      (r.unit === 'week' && weekDaysOf(ev.repeatDays, -1)[0] !== -1));
+  }
+  // Repeats whose dates all move by the days the series is moved: in days
+  // or weeks, not on set days. A month's or a year's do not.
+  const isStep = ev => { const r = ruleOf(ev); return !!r && !onSetDays(ev) && (r.unit === 'day' || r.unit === 'week'); };
 
   // A single date's own change, with what was just changed for more dates
   // than that. The date acted on takes every change; another date changed on
@@ -2713,7 +3070,7 @@
       const cleared = {};
       let carried = {};
       Object.keys(ex).forEach(k => { if (k >= o.orig) cleared[k] = null; });
-      if (delta) carried = movedExceptions(ex, o.orig, delta, isStep(base), o.orig);
+      if (delta && !onSetDays(base)) carried = movedExceptions(ex, o.orig, delta, isStep(base), o.orig);
       else Object.keys(ex).forEach(k => { if (k >= o.orig && ex[k]) carried[k] = withFields(ex[k], fields, k === o.orig, base); });
       const stop = { repeatUntil: addDays(o.orig, -1), updatedAt: nowIso() };
       if (Object.keys(cleared).length) stop.exceptions = cleared;
@@ -2742,7 +3099,7 @@
     let exPatch = null;
     if (Object.keys(ex).length) {
       exPatch = {};
-      if (delta) Object.assign(exPatch, nulled(ex), movedExceptions(ex, '', delta, isStep(base), o.orig));
+      if (delta && !onSetDays(base)) Object.assign(exPatch, nulled(ex), movedExceptions(ex, '', delta, isStep(base), o.orig));
       else Object.keys(ex).forEach(k => {
         const upd = withFields(ex[k], fields, k === o.orig, base);
         if (ex[k] && !same(upd, ex[k])) exPatch[k] = upd;
@@ -2909,6 +3266,13 @@
     const next = Object.assign(pick(o.ev || base, OCC_FIELDS), patch);
     const moved = () => showToast('Moved — ' + shortDay(next.date) + (next.time && !next.allDay ? ' ' + fmtTime(next.time) : ''));
     if (isRepeating(base)) {
+      // On set days and moved to another day: that date only, no question.
+      if (onSetDays(base) && next.date !== (o.ev || base).date) {
+        applyChange(o.calId, base, o, next, 'one');
+        render();
+        showToast('Moved this date only — ' + shortDay(next.date) + ' (' + repeatWords(base) + ')');
+        return;
+      }
       askScope('Move “' + (o.title || 'this') + '”', ['one', 'following', 'all'], scope => {
         closeCalModal();
         applyChange(o.calId, base, o, next, scope);
