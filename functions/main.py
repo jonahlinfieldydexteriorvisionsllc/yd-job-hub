@@ -655,9 +655,10 @@ def _digest(request, path, headers):
             print("website trends failed:", e)
             return (json.dumps({"error": str(e)[:300]}), 500, json_headers)
 
-    if path == "/digest/ads-check":
-        # One read-only look at his Google Ads account (googleads.py), the
-        # owner only: which reads Google allows yet and what comes back.
+    if path in ("/digest/ads-check", "/digest/ads-sync", "/digest/ads-lead"):
+        # His Google ad, read only (googleads.py), the owner only: a look at
+        # what Google gives back (check), the hourly read now (sync), or one
+        # caller from before made a Job Hub lead (his Add to Leads).
         if origin_blocked(request):
             return (json.dumps({"error": "origin not allowed"}), 403, json_headers)
         try:
@@ -666,9 +667,15 @@ def _digest(request, path, headers):
             return (json.dumps({"error": str(e)}), 401, json_headers)
         import googleads
         try:
-            return (json.dumps(googleads.check(_db, body.get("query"))), 200, json_headers)
+            if path == "/digest/ads-sync":
+                r = googleads.sync(_db)
+            elif path == "/digest/ads-lead":
+                r = googleads.add_by_hand(_db, str(body.get("id") or ""))
+            else:
+                r = googleads.check(_db, body.get("query"))
+            return (json.dumps(r), 400 if r.get("error") and path == "/digest/ads-lead" else 200, json_headers)
         except Exception as e:                          # noqa: BLE001
-            print("google ads check failed:", e)
+            print("google ads failed:", e)
             return (json.dumps({"error": str(e)[:300]}), 500, json_headers)
 
     if path == "/digest/preview":

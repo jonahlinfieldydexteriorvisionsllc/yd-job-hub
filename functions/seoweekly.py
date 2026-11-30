@@ -544,6 +544,12 @@ def build(db, now=None, end=None, token=None):
         print("seoweekly: leads not counted:", e)
         rep["leads"] = {"error": str(e)[:200]}
     try:
+        import googleads
+        rep["ads"] = googleads.week_part(db, w["start"], w["end"])
+    except Exception as e:      # noqa: BLE001 -- the rest of the report still comes
+        print("seoweekly: google ads not read:", e)
+        rep["ads"] = {"error": str(e)[:200]}
+    try:
         watch = db.collection("settings").document("searchWatch").get().to_dict() or {}
         rep["index"] = watch.get("counts") or {}
     except Exception as e:      # noqa: BLE001
@@ -632,6 +638,7 @@ def to_html(rep):
             out.append(_table(["Day", "Landed on", "Came from"], [
                 [escape(_short_day(f["day"])) if f.get("day") else "", escape(f["landing"] or "—"),
                  escape(f["source"] or "—")] for f in leads["forms"]]))
+    out.append(_ads_html(rep.get("ads") or {}))
     q = rep.get("queries") or []
     if q:
         out.append('<h3 style="color:#66418f;margin:16px 0 6px">Searches that found us</h3>')
@@ -675,6 +682,40 @@ def to_html(rep):
             ix.get("on", 0), ix.get("pages", 0)))
     out.append('<div style="margin-top:16px"><a href="%s#website" style="color:#66418f">Open it in Job Hub</a></div>'
                '</div>' % dg._app_url())
+    return "".join(out)
+
+
+def _money(cents):
+    return "$" + format(int(round((cents or 0) / 100.0)), ",")
+
+
+def _ads_html(a):
+    """The week's Google ad (googleads.week_part): what it cost and brought."""
+    if not a or a.get("off") or a.get("error"):
+        return ""
+    w, t = a.get("week") or {}, a.get("total") or {}
+    leads = w.get("leads") or 0
+    rows = [["Spent", _money(w.get("cost"))],
+            ["Leads Google charged for", "%g" % leads],
+            ["Cost per lead", _money(w["cost"] / leads) if leads else "—"],
+            ["Calls / messages this week", "%d / %d" % (a.get("calls", 0), a.get("messages", 0))]]
+    out = ['<h3 style="color:#66418f;margin:16px 0 6px">Google ad</h3>', _table(["", "This week"], rows)]
+    since = t.get("cost")
+    if since:
+        bits = ["%s spent since %s" % (_money(since), _short_day(a.get("from") or "") if a.get("from") else "it began")]
+        if t.get("jobs"):
+            bits.append("%d job%s won worth %s" % (t["jobs"], "" if t["jobs"] == 1 else "s", _money(t.get("wonCents"))))
+        if t.get("snowAccounts"):
+            bits.append("%d snow account%s" % (t["snowAccounts"], "" if t["snowAccounts"] == 1 else "s"))
+        if t.get("bids"):
+            bits.append("%d open bid%s (%s)" % (t["bids"], "" if t["bids"] == 1 else "s", _money(t.get("bidCents"))))
+        out.append('<div style="color:#5a5163">%s.</div>' % escape(", ".join(bits)))
+    if a.get("toRate"):
+        out.append('<div style="color:#5a5163;margin-top:4px">%d lead%s worth rating in Google Ads for money back: '
+                   'Media → Website → Google Ads lists them.</div>' % (a["toRate"], "" if a["toRate"] == 1 else "s"))
+    for tip in a.get("tips") or []:
+        out.append('<div style="margin-top:6px"><b>%s</b><br><span style="color:#5a5163">%s</span></div>' % (
+            escape(tip.get("title") or ""), escape(tip.get("why") or "")))
     return "".join(out)
 
 

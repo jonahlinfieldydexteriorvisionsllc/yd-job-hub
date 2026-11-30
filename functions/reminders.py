@@ -224,6 +224,10 @@ def run():
         # The website's trends (days of the week, hours, phone or computer,
         # month by month), once a month from the 3rd (seotrends.py).
         ("website trends", (), lambda: _seo_trends(db, now)),
+        # His Google ad (the old Local Services ad), read once an hour 6 am to
+        # 10 pm: cost, leads matched to Job Hub, new callers made leads
+        # (googleads.py; Media -> Website -> Google Ads).
+        ("google ads", (), lambda: _google_ads(db, now)),
     ]
     sent = []
     for what, needs, step in steps:
@@ -262,6 +266,11 @@ def _seo_weekly(db, people, now):
 def _seo_trends(db, now):
     import seotrends
     return seotrends.run(db, now)
+
+
+def _google_ads(db, now):
+    import googleads
+    return googleads.run(db, now)
 
 
 def _pay_sheet(db, people, now):
