@@ -193,8 +193,8 @@
   // only what the test bears out.
   let trends = null;         // settings/seoTrends
   let trendsAsked = 0;
-  let mode = 'week';         // 'week' | 'trends'
-  try { if (localStorage.getItem('ydjobhub_siteMode') === 'trends') mode = 'trends'; } catch (err) { /* stays the week */ }
+  let mode = 'week';         // 'week' | 'trends' | 'ads' (his Google ad, adsreport.js)
+  try { const m = localStorage.getItem('ydjobhub_siteMode'); if (m === 'trends' || m === 'ads') mode = m; } catch (err) { /* stays the week */ }
   const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const SEASON_FULL = 10;    // months of a kind of work's searches before its busiest month reads as its season
@@ -538,12 +538,14 @@
       '<button type="button" class="sr-sw' + (mode === 'week' ? ' on' : '') + '" aria-pressed="' + (mode === 'week') +
         '" onclick="srMode(\'week\')">📅 This week</button>' +
       '<button type="button" class="sr-sw' + (mode === 'trends' ? ' on' : '') + '" aria-pressed="' + (mode === 'trends') +
-        '" onclick="srMode(\'trends\')">📊 Trends · 90 days</button></div>';
+        '" onclick="srMode(\'trends\')">📊 Trends · 90 days</button>' +
+      (window.YDAdsReport ? '<button type="button" class="sr-sw' + (mode === 'ads' ? ' on' : '') + '" aria-pressed="' + (mode === 'ads') +
+        '" onclick="srMode(\'ads\')">📣 Google ad</button>' : '') + '</div>';
   }
 
   function html() {
     if (!isOwner()) return '';
-    return switchHtml() + (mode === 'trends' ? trendsHtml() : weekHtml());
+    return switchHtml() + (mode === 'trends' ? trendsHtml() : mode === 'ads' && window.YDAdsReport ? window.YDAdsReport.html() : weekHtml());
   }
 
   // ------------------------------------------------------------ taps
@@ -589,7 +591,7 @@
   };
   window.srFold = (key, open) => { folds[key] = !!open; };
   window.srMode = m => {
-    mode = m === 'trends' ? 'trends' : 'week';
+    mode = m === 'trends' || m === 'ads' ? m : 'week';
     try { localStorage.setItem('ydjobhub_siteMode', mode); } catch (err) { /* this visit only */ }
     changed();
   };

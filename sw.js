@@ -7,7 +7,7 @@
 //
 // Bump CACHE whenever a shell file changes, or phones keep serving the old one.
 
-const CACHE = 'ydjobhub-v544';
+const CACHE = 'ydjobhub-v545';
 
 // Same-origin files the app cannot start without.
 const SHELL = [
@@ -89,6 +89,7 @@ const SHELL = [
   './stormwatch.js',
   './deadlines.js',
   './sitereport.js',
+  './adsreport.js',
   './socialposts.js',
   './neighborasks.js',
   './reviews.js',
