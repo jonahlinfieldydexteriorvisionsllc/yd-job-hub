@@ -1373,8 +1373,10 @@
     if (window.YDAuth && window.YDAuth.isOwner) h += leadMailBarHtml();
     if (!list.length) return h + '<p class="empty-msg">' + (q || tag ? 'No lead matches that.' : 'No leads yet — “+ Add a lead” puts one in.') + '</p>';
     // Leads from email, newest first, above the rest (by name).
-    const mail = list.filter(c => c.fromEmail).sort((a, b) => String(b.addedAt || '').localeCompare(String(a.addedAt || '')));
-    list = mail.concat(list.filter(c => !c.fromEmail));
+    // Ad callers (functions/googleads.py) with them: both came in by themselves.
+    const auto = c => c.fromEmail || c.fromGoogleAds;
+    const mail = list.filter(auto).sort((a, b) => String(b.addedAt || '').localeCompare(String(a.addedAt || '')));
+    list = mail.concat(list.filter(c => !auto(c)));
     return h + list.slice(0, showN).map(leadRowHtml).join('') + more(list.length);
   }
 
@@ -1432,6 +1434,14 @@
   const gmailLink = u => window.ydGmailLink(u);
   function leadMailHtml(c) {
     const f = c.fromEmail;
+    const g = c.fromGoogleAds;
+    if (!f && g) {
+      const secs = Number(g.talkSecs) || 0;
+      return '<div class="cu-mail">' + (g.type === 'message' ? '💬 Messaged' : g.type === 'booking' ? '📅 Booked' : '📞 Called') +
+        ' through the Google ad' + (g.service || g.category ? ' <span class="muted">· ' +
+        esc(g.service || g.category) + '</span>' : '') + (g.calls ? ' <span class="muted">· ' +
+        (secs >= 60 ? Math.round(secs / 60) + ' min' : secs + ' sec') + '</span>' : '') + '</div>';
+    }
     if (!f) return '';
     const draft = f.draft && gmailLink(f.draft.link), mail = gmailLink(f.link);
     const auto = f.autoReply && f.autoReply.kind === 'noPlow' ? ' <span class="muted">· ❄️ ' +

@@ -6660,7 +6660,7 @@ html[data-bids-page] #panel-boards .section-head { display: none; }
    trendsHtml). Two 44px buttons side by side; bar rows put the bar under
    the label on a phone so the words never squeeze; the month columns of a
    kind of work share the width, never scroll sideways. ---- */
-.sr-switch { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:6px; margin:0 0 12px; max-width:460px; }
+.sr-switch { display:grid; grid-auto-columns:minmax(0, 1fr); grid-auto-flow:column; gap:6px; margin:0 0 12px; max-width:640px; }
 .sr-sw { min-height:44px; padding:6px 10px; border:1.5px solid var(--border-strong); border-radius:10px; background:var(--surface);
   color:var(--text); font-size:14px; font-weight:600; cursor:pointer; }
 .sr-sw.on { background:var(--brand); border-color:var(--brand); color:#fff; }
@@ -6815,3 +6815,17 @@ html[data-night] #stormWrap .storm-clockback { border-color:var(--brand-2); }
   .pst-fact { grid-template-columns:minmax(0, 1fr); gap:0; }
   .pst-fact span:first-child { font-size:12px; }
 }
+
+/* Media -> Website -> Google ad (adsreport.js): one card per lead. */
+.ads-lead { border:1px solid var(--border); border-radius:10px; padding:10px 12px; margin:8px 0; background:var(--surface); min-width:0; }
+.ads-lead-top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 10px; }
+.ads-lead-top b { min-width:0; overflow-wrap:anywhere; }
+.ads-lead-sub { font-size:13px; color:var(--muted); margin-top:3px; overflow-wrap:anywhere; }
+.ads-lead-sub a { white-space:nowrap; }
+.ads-lead-text { font-size:13.5px; margin-top:6px; overflow-wrap:anywhere; }
+.ads-lead-rate { font-size:13px; margin-top:6px; color:var(--neg); font-weight:600; }
+.ads-lead-acts { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.ads-lead-acts .btn { min-height:40px; display:inline-flex; align-items:center; }
+.ads-out { border:0; cursor:pointer; font:inherit; font-size:12px; }
+.ads-headline { font-size:15px; font-weight:600; margin:2px 0 10px; line-height:1.45; overflow-wrap:anywhere; }
+@media (pointer: coarse), (max-width:720px) { .ads-lead-acts .btn { min-height:44px; } .ads-out { min-height:44px; padding:6px 12px; } }
