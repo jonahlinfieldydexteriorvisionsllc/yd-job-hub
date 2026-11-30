@@ -194,7 +194,7 @@
       '</div>' +
       '<p class="sr-note">“Brought in” counts only ad leads that became a job won or a new snow account in Job Hub, matched by ' +
         'their phone number (or the full name on a message). Past customers aren’t counted.' +
-        (rep.budgetCents ? ' Budget ' + dollars(rep.budgetCents) + ' a day, at most ' + dollars(rep.budgetCents * 30.4) + ' a month.' : '') + '</p>' +
+        (rep.budgetCents ? ' Budget $' + (rep.budgetCents / 100).toFixed(2) + ' a day, at most ' + dollars(rep.budgetCents * 30.4) + ' a month.' : '') + '</p>' +
       (toRate.length ? '<h4 class="sr-h">Worth rating for money back <small>(' + toRate.length + ')</small></h4>' +
         '<p class="sr-note">Google doesn’t take disputes any more. Open each one in Google Ads, fill in “Rate this lead” and pick the ' +
         'reason that fits; Google decides any money back by itself. Google keeps a lead only 60 days, so do it before then.</p>' +

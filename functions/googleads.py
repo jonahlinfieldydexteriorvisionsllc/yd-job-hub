@@ -614,19 +614,24 @@ def tips(days, budget, leads, today):
         if not l.get("charged") or not l.get("service") or not (since <= day <= settle):
             continue
         k = l["cat"] + " · " + l["service"]
-        cur = by.setdefault(k, {"n": 0, "work": 0, "bids": 0, "service": l["service"]})
+        cur = by.setdefault(k, {"n": 0, "known": 0, "work": 0, "bids": 0, "service": l["service"]})
         cur["n"] += 1
         kind = (l.get("match") or {}).get("kind")
+        cur["known"] += kind not in ("none", None)
         cur["work"] += kind in ("job", "snow")
         cur["bids"] += kind == "bid"
+    # Only when Job Hub knows how most of them went: a caller never put in
+    # Job Hub may well have become work, and turning a service off on that
+    # guess would cost real jobs.
     for k, v in sorted(by.items(), key=lambda x: -x[1]["n"]):
-        if v["n"] >= SERVICE_NO_WORK_MIN and not v["work"]:
+        if v["known"] >= SERVICE_NO_WORK_MIN and v["known"] * 2 >= v["n"] and not v["work"]:
             out.append({"id": "svc" + hashlib.sha1(k.encode()).hexdigest()[:8],
                         "title": "%s: %d leads, none became work yet" % (k, v["n"]),
-                        "why": "In the last 4 months %d paid leads came for %s and none is a job or a new snow account in "
-                               "Job Hub yet%s. If you don’t want that work, switching that service off in the campaign’s "
-                               "settings stops paying for it." % (
-                                   v["n"], v["service"].lower(), " (%d still a bid)" % v["bids"] if v["bids"] else "")})
+                        "why": "In the last 4 months %d paid leads came for %s; %d of them are in Job Hub and none is a job "
+                               "or a new snow account yet%s. If you don’t want that work, switching that service off in the "
+                               "campaign’s settings stops paying for it." % (
+                                   v["n"], v["service"].lower(), v["known"],
+                                   " (%d still a bid)" % v["bids"] if v["bids"] else "")})
     missed = [l for l in leads if l.get("type") == "call" and l.get("charged") and l.get("calls")
               and l.get("talkSecs", 0) < SHORT_CALL_S and str(l.get("at") or "")[:10] >= s28]
     if len(missed) >= 2:
