@@ -53,6 +53,32 @@
     return loading;
   }
 
+  // Dane County's own aerial photo, flown each spring before the leaves (2026:
+  // 30 Mar - 7 Apr, 3-inch, placed within about 8 in. of true). Esri's photo
+  // here is a satellite's from Oct 2025, placed within about 28 ft, so shapes
+  // drawn on one sat 15-20 ft off the other: the property maps were measured
+  // on the county's photo (30 Nov 2026), so they are drawn on it. Squares are
+  // asked of the county's server inside its rectangle; past the county's real
+  // edge it answers with see-through squares (jpgpng: a plain JPEG there is
+  // solid black), so Esri's photo underneath shows outside the county, and
+  // when the county's server is slow or down.
+  // Keep the same as functions/snowmap.py COUNTY_*.
+  const COUNTY_URL = 'https://dcimapapps.countyofdane.com/arcgisimg/rest/services/ColorOrtho3Inch2026Web/ImageServer/exportImage';
+  const COUNTY_AREA = [[42.8405, -89.8404], [43.2956, -89.0059]];
+  const R = 6378137, WORLD = 2 * Math.PI * R;
+  function countyPhoto(L) {
+    const Layer = L.TileLayer.extend({
+      getTileUrl: function (c) {
+        const n = Math.pow(2, c.z), size = WORLD / n;
+        const x0 = -WORLD / 2 + c.x * size, y1 = WORLD / 2 - c.y * size;
+        return COUNTY_URL + '?bbox=' + [x0, y1 - size, x0 + size, y1].map(v => v.toFixed(2)).join(',') +
+          '&bboxSR=3857&imageSR=3857&size=256,256&format=jpgpng&f=image';
+      },
+    });
+    return new Layer('', { maxZoom: 21, maxNativeZoom: 21, minZoom: 15, bounds: L.latLngBounds(COUNTY_AREA),
+      attribution: 'Photo: Dane County 2026' });
+  }
+
   // ---------------------------------------------------------------- sizes
 
   // Square feet of an area and feet of a line, from map points. A yard is
@@ -179,6 +205,7 @@
     st.map = L.map('smMap', { zoomControl: true, attributionControl: true, tap: true }).setView([+a.lat, +a.lng], a.type === 'commercial' ? 19 : 20);
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       { maxZoom: 21, maxNativeZoom: 19, attribution: 'Imagery © Esri' }).addTo(st.map);
+    countyPhoto(L).addTo(st.map);
     st.layer = L.layerGroup().addTo(st.map);
     st.map.on('click', onMapClick);
     redraw(true);

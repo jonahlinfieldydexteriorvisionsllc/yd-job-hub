@@ -11,9 +11,10 @@ map pin, asks Claude to mark what to plow, shovel and salt, where the snow
 goes and anything to watch for, and hands the marks back in map points. It
 saves nothing -- the app puts the draft on the map (snowmap.js), Jonah drags
 the corners where they belong and saves it, and in-person measurements go in
-by hand. The picture is Esri's World Imagery, the same one the app's map
-shows; its squares are stitched into one picture with the pin in the middle and a light
-grid drawn on it, so Claude can say where each corner is in plain numbers
+by hand. The picture is the one the app's map shows: Dane County's own 2026
+aerial photo inside the county's area (one picture from its server), else
+Esri's World Imagery, whose squares are stitched into one picture; the pin is
+in the middle and a light grid drawn on it, so Claude can say where each corner is in plain numbers
 (0-1000 across and down), which are turned back into map points exactly
 (Web Mercator, the projection the picture is in).
 """
@@ -27,6 +28,15 @@ import requests
 
 MODEL = "claude-sonnet-5-5"
 TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+# Dane County's own spring 2026 aerial photo (3-inch, placed within about
+# 8 in.). The app draws the maps on it inside the county's area (snowmap.js
+# COUNTY_*, keep the same), so a draft is traced on it too: Esri's satellite
+# photo there sits 15-20 ft off and a shape traced on one lands beside the
+# drive on the other. Outside the area, or when the county's server fails,
+# Esri's squares as before.
+COUNTY_URL = "https://dcimapapps.countyofdane.com/arcgisimg/rest/services/ColorOrtho3Inch2026Web/ImageServer/exportImage"
+COUNTY_AREA = ((42.8405, -89.8404), (43.2956, -89.0059))
+COUNTY_WAIT_S = 25
 TILE = 256
 ZOOM = 19
 MOST_TILES = 49
@@ -110,11 +120,54 @@ def to_point(box, gx, gy):
     return [round(lat, 6), round(lng, 6)]
 
 
+def in_county(box):
+    """True when the whole box is inside the county photo's area."""
+    (la0, ln0), (la1, ln1) = COUNTY_AREA
+    s_lat, w_lng = unmerc(box[0], box[1])
+    n_lat, e_lng = unmerc(box[2], box[3])
+    return la0 <= s_lat and n_lat <= la1 and ln0 <= w_lng and e_lng <= ln1
+
+
+def county_picture(box):
+    """The county's photo of the box at PX x PX, JPEG bytes, or None when
+    any of the box isn't covered (past the county's real edge, inside its
+    rectangle) or the server fails. Asked as jpgpng: where the county has no
+    photo it answers see-through (a plain JPEG there is solid black, which
+    Claude would read as pavement or shadow)."""
+    try:
+        r = requests.get(COUNTY_URL, params={
+            "bbox": ",".join("%.2f" % v for v in box), "bboxSR": 3857, "imageSR": 3857,
+            "size": "%d,%d" % (PX, PX), "format": "jpgpng", "bandIds": "0,1,2", "f": "image"}, timeout=COUNTY_WAIT_S)
+    except requests.RequestException:
+        return None
+    if r.status_code != 200 or not r.headers.get("Content-Type", "").startswith("image"):
+        return None
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(r.content))
+        im.load()
+        if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
+            if im.convert("RGBA").getchannel("A").getextrema()[0] < 255:
+                return None
+        if im.size != (PX, PX):
+            return None
+        out = io.BytesIO()
+        im.convert("RGB").save(out, "JPEG", quality=88)
+        return out.getvalue()
+    except Exception:  # noqa: BLE001 -- anything odd: Esri's picture instead
+        return None
+
+
 def picture(box):
-    """The satellite picture for the box, JPEG bytes, or raise. Esri's
-    one-picture export is switched off for this imagery (it answers 500), so
+    """The county's photo when the box is inside its area, else (or when
+    the county's server fails) the satellite picture, JPEG bytes, or raise.
+    Esri's one-picture export is switched off for this imagery (it answers 500), so
     the map's own squares at ZOOM are fetched and stitched, cut to the box
     exactly and sized to PX."""
+    if in_county(box):
+        got = county_picture(box)
+        if got:
+            return got
     from PIL import Image
     world = TILE * 2 ** ZOOM
     span = 2 * math.pi * R

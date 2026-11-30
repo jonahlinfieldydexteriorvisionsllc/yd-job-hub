@@ -7,7 +7,7 @@
 //
 // Bump CACHE whenever a shell file changes, or phones keep serving the old one.
 
-const CACHE = 'ydjobhub-v543';
+const CACHE = 'ydjobhub-v544';
 
 // Same-origin files the app cannot start without.
 const SHELL = [
@@ -146,6 +146,8 @@ const BYPASS = [
   // would otherwise be kept for good.
   'tile.openstreetmap.org',
   'server.arcgisonline.com',
+  // The county's aerial photo under the property maps (snowmap.js): same.
+  'dcimapapps.countyofdane.com',
 ];
 
 // When the page itself last came from the saved copy because the network was
