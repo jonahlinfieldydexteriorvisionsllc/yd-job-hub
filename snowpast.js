@@ -289,7 +289,13 @@
       const same = {};
       storms.forEach(st => { if (st.d && !st.pass) same[st.d] = (same[st.d] || 0) + 1; });
       const seen = {};
-      out += '<div class="pst-h">Snow days</div><div class="pst-days">' + storms.map((st, si) => {
+      // In date order (the sheet sometimes typed a later day above an
+      // earlier one); rows of one day, and a row with no date, keep the
+      // sheet's order, the undated one after the day above it.
+      let carry = '';
+      const order = storms.map((st, si) => { carry = st.d || carry; return { st: st, si: si, d: carry }; })
+        .sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : a.si - b.si));
+      out += '<div class="pst-h">Snow days</div><div class="pst-days">' + order.map(({ st, si }) => {
         const of = st.d && !st.pass ? same[st.d] : 0;
         const n = of > 1 ? (seen[st.d] = (seen[st.d] || 0) + 1) : 0;
         return dayHtml(k, s, st, si, of > 1 ? 'row ' + n + ' of ' + of + ' that day' : '');
