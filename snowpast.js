@@ -82,6 +82,10 @@
   // The newest winter that was worked, not the sheet's price list for this one.
   const firstSeason = () => seasonKeys().find(k => !priceListOnly(k)) || seasonKeys()[0] || '';
   const labelOf = k => (data && data.seasons[k] && data.seasons[k].label) || String(k).replace('-', '–');
+  // Jonah (30 Nov 2026): "every snow bill from every year has been paid in
+  // full" -- said once on the index, not guessed.
+  const paidInFull = () => !!(data && data.index && data.index.paidInFull);
+  const billedWord = () => (paidInFull() ? 'billed, all paid' : 'billed');
 
   // ---------------------------------------------------------------- people
   // One past client across every winter: the sheet's own key (the reading
@@ -272,9 +276,10 @@
     } else {
       const plowed = new Set(visits.map(v => v.c)).size;
       out += '<div class="pst-tiles">' +
-        tile(days, 'snow day' + (days === 1 ? '' : 's')) + tile(visits.length, 'visits') + tile(money(billed), 'charged') + tile(plowed, 'clients plowed') +
+        tile(days, 'snow day' + (days === 1 ? '' : 's')) + tile(visits.length, 'visits') + tile(money(billed), billedWord()) + tile(plowed, 'clients plowed') +
         '</div>' +
-        '<p class="pst-note">Charged is what your sheet wrote for each visit, added up; the sheet doesn’t say what was paid.</p>';
+        (paidInFull() ? '<p class="pst-note">Every snow bill from these winters was paid in full.</p>'
+          : '<p class="pst-note">Billed is what your sheet wrote for each visit, added up.</p>');
       const crew = storms.filter(st => st.crew).map(st => dayWords(st) + ': ' + st.crew + (st.crew === 1 ? ' laborer' : ' laborers'));
       if (crew.length) out += '<p class="pst-note">Crew size where the sheet says it: ' + esc(crew.join(' · ')) + '.</p>';
     }
@@ -322,10 +327,11 @@
     const vs = (s.visits || []).filter(v => v.s === si);
     const cents = vs.reduce((t, v) => t + (v.cents > 0 ? v.cents : 0), 0);
     const key = k + ':' + si;
-    const head = [st.depth ? st.depth : '', st.pass ? 'pass ' + st.pass : '', rowWords || ''].filter(Boolean).join(' · ');
+    const allWalks = vs.length > 0 && vs.every(v => v.walks);
+    const head = [st.depth ? st.depth : '', st.pass ? 'pass ' + st.pass : '', allWalks ? 'walkways only' : '', rowWords || ''].filter(Boolean).join(' · ');
     const rows = vs.map(v => {
       const c = (s.clients || [])[v.c] || {};
-      const extra = [minsWords(v), v.in ? v.in + '" there' : '', v.walks ? 'walks only' : '', v.note && !/^\d+\s*in!?$/i.test(v.note) ? v.note : '']
+      const extra = [minsWords(v), v.in ? v.in + '" there' : '', v.walks && !/walk/i.test(v.note || '') ? 'walks only' : '', v.note && !/^\d+\s*in!?$/i.test(v.note) ? v.note : '']
         .filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join(' · ');
       return '<div class="pst-visit"><button type="button" class="pst-who" onclick="pstOpen(\'' + sid(c.pk) + '\')">' + esc(c.name || '?') + '</button>' +
         '<span class="pst-amt">' + money(v.cents) + '</span>' + (extra ? '<span class="pst-extra">' + esc(extra) + '</span>' : '') + '</div>';
@@ -366,7 +372,7 @@
     const plowed = hits.filter(p => worked(p).length), listed = hits.filter(p => !worked(p).length);
     const shown = state.all || q ? plowed : plowed.slice(0, LIST_MAX);
     const row = p => {
-      const sub = esc(yearsWords(p)) + (p.visits ? '<br>' + p.visits + ' visit' + (p.visits === 1 ? '' : 's') + ' · ' + money(p.cents) + ' charged' : '');
+      const sub = esc(yearsWords(p)) + (p.visits ? '<br>' + p.visits + ' visit' + (p.visits === 1 ? '' : 's') + ' · ' + money(p.cents) + ' ' + billedWord() : '');
       return rowHtml(p.pk, p.name, sub);
     };
     const listLabel = listed.length ? listed[0].seasons.map(s => s.label).join(', ') : '';
@@ -391,7 +397,7 @@
       '<div class="pst-person-h"><h3>' + esc(p.name) + '</h3></div>' +
       (also.length ? '<p class="pst-note">The sheet also writes: ' + also.map(esc).join(' · ') + '</p>' : '') +
       '<div class="pst-tiles">' + tile(worked(p).length, 'season' + (worked(p).length === 1 ? '' : 's') + ' plowed') +
-        tile(p.visits, 'visits') + tile(money(p.cents), 'charged') + '</div>';
+        tile(p.visits, 'visits') + tile(money(p.cents), billedWord()) + '</div>';
     // Today's account, or none, and the way to say which.
     if (m && m.id) {
       out += '<div class="pst-acct"><span>' + (m.how === 'address' ? 'Same address as today’s account ' : 'Today’s account: ') + '<b>' + esc(accountName(m.id)) + '</b>' +
@@ -450,7 +456,11 @@
     (c.notes || []).forEach(n => facts.push(['Note', esc(n)]));
     if (c.routeNote && (c.notes || []).indexOf(c.routeNote) === -1) facts.push(['On the route', esc(c.routeNote)]);
     if (c.route) facts.push(['Route', 'Stop ' + c.route + ' that season']);
-    if (Array.isArray(c.dates) && c.dates.length) facts.push(['Dates written beside their name', c.dates.map(esc).join(' · ')]);
+    // What the dates beside a name were, where Jonah has said (datesLabel,
+    // datesNote on the record); else only that the sheet wrote them.
+    if (Array.isArray(c.dates) && c.dates.length) {
+      facts.push([esc(c.datesLabel || 'Dates written beside their name'), c.dates.map(esc).join(' · ') + (c.datesNote ? ' — ' + esc(c.datesNote) : '')]);
+    }
     if (c.driveSqFt || c.walkSqFt) facts.push(['Measured', [c.driveSqFt ? c.driveSqFt.toLocaleString() + ' sq ft drive' : '', c.walkSqFt ? c.walkSqFt.toLocaleString() + ' sq ft walks' : ''].filter(Boolean).join(' · ')]);
     const asWritten = (c.as || []).filter(n => normName(n) !== normName(c.name));
     const visits = s.visits.slice().sort((a, b) => String(a.st.d || '').localeCompare(String(b.st.d || '')));
