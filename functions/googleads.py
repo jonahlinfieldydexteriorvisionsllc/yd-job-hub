@@ -55,10 +55,10 @@ SYNC_EVERY_MIN = 60
 FROM_HOUR = 6
 UNTIL_HOUR = 22
 LEADS_SHOWN = 150
-RETURNING_DAYS = 45                  # a job quoted this long before the lead was already theirs
+QUOTE_SLACK_DAYS = 7                 # a job quoted more than this before the lead came was already theirs
 SHORT_CALL_S = 20                    # Google itself charges a missed call only past 20 s
 RATE_DAYS = 60                       # Google keeps a lead 60 days: past that it can't be rated
-SERVICE_NO_WORK_MIN = 8              # leads for one service with no work before it's mentioned
+SERVICE_NO_WORK_MIN = 6              # leads for one service with no work before it's mentioned
 SERVICE_SETTLE_DAYS = 21             # a lead this new may still become work
 BUDGET_LOW = .6                      # spent under this share of the budget: the budget isn't the limit
 BUDGET_HIGH = .9
@@ -255,9 +255,44 @@ def _day_ok(s):
 
 # ---------------------------------------------------------------- Job Hub's side
 
+def _name_key(s):
+    """A person's name as a set of its words, for "the same name" (any order)."""
+    return frozenset(_words(s))
+
+
+def past_snow(db):
+    """Who was a snow client in a past winter (snowPast, his old snow sheet):
+    {names, phones}. A snow account matching one was not brought by the ad."""
+    names, phones = set(), set()
+    try:
+        seasons = (db.collection("snowPast").document("index").get().to_dict() or {}).get("seasons") or []
+        for season in seasons:
+            doc = db.collection("snowPast").document(str(season)).get().to_dict() or {}
+            for c in doc.get("clients") or []:
+                for n in [c.get("name")] + list(c.get("as") or []):
+                    k = _name_key(n)
+                    if len(k) >= 2:
+                        names.add(k)
+                d = _digits(c.get("phone"))
+                if d:
+                    phones.add(d)
+    except Exception as err:    # noqa: BLE001 -- then every snow account counts as new
+        print("googleads: past snow seasons not read --", err)
+    return {"names": names, "phones": phones}
+
+
+def _job_day(j):
+    """The day a job was quoted (or, without one, when it first moved)."""
+    for k in ("quoteDate", "acceptedSeenAt", "bidStageAt", "workStageAt"):
+        d = str(j.get(k) or "")[:10]
+        if _day_ok(d):
+            return d
+    return ""
+
+
 def job_hub(db):
     """Who Job Hub knows, indexed to match leads against: customers and leads,
-    jobs and snow accounts, by phone number and by name words."""
+    jobs and snow accounts, by phone number and by name."""
     people, jobs, snow = {}, {}, {}
     for s in db.collection("customers").select(("name", "firstName", "lastName", "business", "phone", "mobile",
                                                  "mergedInto", "qbCustomerId")).stream():
@@ -267,7 +302,8 @@ def job_hub(db):
         people[s.id] = c
     for s in db.collection("jobs").select(("customerName", "firstName", "lastName", "business", "phone", "customerId",
                                             "jobStatus", "bidStage", "workStage", "qbInvoiceRef", "qbEstimate",
-                                            "qbInvoiced", "jobPrice", "quoteDate", "removeWhy", "deletedAt")).stream():
+                                            "qbInvoiced", "jobPrice", "quoteDate", "acceptedSeenAt", "bidStageAt",
+                                            "workStageAt", "removeWhy", "deletedAt")).stream():
         j = s.to_dict() or {}
         if j.get("deletedAt") or (j.get("removeWhy") and j.get("removeWhy") != "snow"):
             continue
@@ -294,7 +330,7 @@ def job_hub(db):
     for i, a in snow.items():
         add(_digits(a.get("phone")), "snow", i)
         add(_digits(a.get("phone2")), "snow", i)
-    return {"people": people, "jobs": jobs, "snow": snow, "byPhone": by_phone}
+    return {"people": people, "jobs": jobs, "snow": snow, "byPhone": by_phone, "pastSnow": past_snow(db)}
 
 
 def _person_name(c):
@@ -307,24 +343,25 @@ def _job_name(j):
 
 
 def _named(lead_name, other):
-    """A lead's name (two words or more) inside another record's name: every
-    word of it there. One word ("Iza", "Heather") is too loose to go by."""
-    want = _words(lead_name)
-    if len(want) < 2:
-        return False
-    have = set(_words(other))
-    return all(w in have for w in want)
+    """The same person's name: the same words, in any order, two or more of
+    them. One word ("Iza", "Heather") is too loose to go by, and a name
+    inside a longer one ("Pat Quoted" in "Pat Quoted Landscaping") is
+    another record."""
+    want = _name_key(lead_name)
+    return len(want) >= 2 and want == _name_key(other)
 
 
 ORDER = {"job": 0, "snow": 1, "bid": 2, "lost": 3, "returning": 4, "known": 5}
 
 
-def match(lead, hub):
-    """How this lead went in Job Hub: {kind, id, name, stage, cents, quote}.
-    kind: job (won work), snow (a snow account), bid (waiting), lost,
-    returning (their work was quoted well before this lead), known (in Job
-    Hub, nothing more), none."""
-    found = list(hub["byPhone"].get(lead.get("phone") or "", [])) if lead.get("phone") else []
+def _found(lead, hub):
+    """The Job Hub records this lead is: by the caller's number when Job Hub
+    knows it (a number is one person); only with no number known, by the
+    full name they gave (a message lead's number is Google's relay)."""
+    phone = lead.get("phone") or ""
+    if phone and hub["byPhone"].get(phone):
+        return list(hub["byPhone"][phone])
+    found = []
     if lead.get("name"):
         for i, c in hub["people"].items():
             if _named(lead["name"], _person_name(c)):
@@ -335,24 +372,35 @@ def match(lead, hub):
         for i, a in hub["snow"].items():
             if _named(lead["name"], a.get("name")):
                 found.append(("snow", i))
+    return found
+
+
+def match(lead, hub):
+    """How this lead went in Job Hub: {kind, id, name, stage, cents, quote}.
+    kind: job (work won from it), snow (a new snow account), bid (waiting),
+    lost, returning (their work came before this lead: a job quoted more than
+    a week before it, a job with no date at all, or a snow client from a past
+    winter), known (in Job Hub, nothing more), none. Only job and snow count
+    as brought in by the ad."""
+    found = _found(lead, hub)
     people = {i for k, i in found if k == "person"}
     job_ids = {i for k, i in found if k == "job"}
-    qb_ids = {str(hub["people"][i].get("qbCustomerId") or "") for i in people} - {""}
+    qb_ids = {str(hub["people"][i].get("qbCustomerId") or "") for i in people if i in hub["people"]} - {""}
     for i, j in hub["jobs"].items():
         cid = str(j.get("customerId") or "")
         if cid and (cid in people or cid in qb_ids):
             job_ids.add(i)
     lead_day = str(lead.get("at") or "")[:10]
-    soon = (datetime.date.fromisoformat(lead_day) - datetime.timedelta(days=RETURNING_DAYS)).isoformat() \
+    earliest = (datetime.date.fromisoformat(lead_day) - datetime.timedelta(days=QUOTE_SLACK_DAYS)).isoformat() \
         if _day_ok(lead_day) else ""
     best, rank = None, 99
     for i in sorted(job_ids):
-        j = hub["jobs"][i]
-        if j.get("removeWhy") == "snow":
+        j = hub["jobs"].get(i)
+        if not j or j.get("removeWhy") == "snow":
             continue                # a snow bid turned account: the account says it
         st = stages.stage_of(j)
-        quote = str(j.get("quoteDate") or "")[:10]
-        old = bool(soon and _day_ok(quote) and quote < soon)
+        day = _job_day(j)
+        old = not day or not earliest or day < earliest
         if st in ("booked", "inprogress", "finished", "invoiced", "paid"):
             kind = "returning" if old else "job"
         elif st == "lost":
@@ -360,13 +408,20 @@ def match(lead, hub):
         else:
             kind = "returning" if old else "bid"
         m = {"kind": kind, "id": i, "name": _job_name(j), "stage": stages.STAGE_NAMES.get(st, st),
-             "cents": _price_cents(j.get("jobPrice")), "quote": quote}
-        if ORDER[kind] < rank or (ORDER[kind] == rank and quote > (best or {}).get("quote", "")):
+             "cents": _price_cents(j.get("jobPrice")), "quote": day}
+        if ORDER[kind] < rank or (ORDER[kind] == rank and day > (best or {}).get("quote", "")):
             best, rank = m, ORDER[kind]
+    past = hub.get("pastSnow") or {"names": set(), "phones": set()}
     for k, i in found:
-        if k == "snow" and ORDER["snow"] < rank:
-            best, rank = {"kind": "snow", "id": i, "name": hub["snow"][i].get("name") or "", "stage": "Snow account",
-                          "cents": 0}, ORDER["snow"]
+        a = hub["snow"].get(i) if k == "snow" else None
+        if not a:
+            continue
+        before = _name_key(a.get("name")) in past["names"] or bool(
+            {_digits(a.get("phone")), _digits(a.get("phone2"))} & past["phones"] - {""})
+        kind = "returning" if before else "snow"
+        if ORDER[kind] < rank:
+            best, rank = {"kind": kind, "id": i, "name": a.get("name") or "",
+                          "stage": "Snow client before" if before else "Snow account", "cents": 0}, ORDER[kind]
     if best:
         return best
     if people:
@@ -394,9 +449,10 @@ def leads_of(lead_rows, talk_rows):
         cd = x.get("contactDetails") or {}
         relay = bool(cd.get("phoneNumberExtension"))
         t = talk.get(lid, [])
-        consumer_calls = [c for c in t if c.get("conversationChannel") == "PHONE_CALL"
-                          and c.get("participantType") == "CONSUMER"]
-        secs = [int(int((c.get("phoneCallDetails") or {}).get("callDurationMillis") or 0) / 1000) for c in consumer_calls]
+        # Every call on the lead counts toward how long they talked: theirs,
+        # and his calling them back (a call he returned was not missed).
+        phone_calls = [c for c in t if c.get("conversationChannel") == "PHONE_CALL"]
+        secs = [int(int((c.get("phoneCallDetails") or {}).get("callDurationMillis") or 0) / 1000) for c in phone_calls]
         texts = [str((c.get("messageDetails") or {}).get("text") or "").strip()
                  for c in sorted(t, key=lambda c: str(c.get("eventDateTime") or ""))
                  if c.get("participantType") == "CONSUMER" and (c.get("messageDetails") or {}).get("text")]
@@ -430,7 +486,7 @@ def rate_reason(lead, today):
     if SELLING.search(text):
         return "Selling something to you"
     if lead.get("type") == "call" and lead.get("calls") and lead.get("talkSecs", 0) < SHORT_CALL_S:
-        return "The call lasted under %d seconds" % SHORT_CALL_S
+        return "A call under %d seconds, and Google charged for it" % SHORT_CALL_S
     return ""
 
 
@@ -467,19 +523,30 @@ def _sum(days, start, end):
     return {"cost": t[0], "leads": round(t[1], 2), "impressions": t[2], "clicks": t[3]}
 
 
-def weeks_of(days, today):
-    """Sunday-to-Saturday weeks, newest first, with what each brought."""
-    out = {}
+def weeks_of(days, today, leads=()):
+    """Sunday-to-Saturday weeks, newest first, with what each cost and
+    brought, and how many of every lead (all of them, not only the ones
+    kept to show) came by call and by message."""
+    out, kinds = {}, {}
     for d, v in days.items():
         cur = out.setdefault(_week_start(d), [0, 0.0, 0, 0])
         for i in range(4):
             cur[i] += v[i]
+    for l in leads:
+        day = str(l.get("at") or "")[:10]
+        if _day_ok(day):
+            k = kinds.setdefault(_week_start(day), {"calls": 0, "messages": 0})
+            if l.get("type") == "call":
+                k["calls"] += 1
+            elif l.get("type") == "message":
+                k["messages"] += 1
     res = []
     for w in sorted(out, reverse=True):
         end = (datetime.date.fromisoformat(w) + datetime.timedelta(days=6)).isoformat()
         v = out[w]
-        res.append({"start": w, "end": end, "cost": v[0], "leads": round(v[1], 2), "impressions": v[2],
-                    "clicks": v[3], "partial": end >= today.isoformat()})
+        res.append(dict({"start": w, "end": end, "cost": v[0], "leads": round(v[1], 2), "impressions": v[2],
+                         "clicks": v[3], "partial": end >= today.isoformat()},
+                        **kinds.get(w, {"calls": 0, "messages": 0})))
     return res
 
 
@@ -520,17 +587,19 @@ def tips(days, budget, leads, today):
     s56 = (today - datetime.timedelta(days=56)).isoformat()
     s29 = (today - datetime.timedelta(days=29)).isoformat()
     last, prev = _sum(days, s28, end), _sum(days, s56, s29)
-    if budget and len([d for d in days if s28 <= d <= end]) >= 21:
-        share = last["cost"] / float(budget * 28)
+    ran = len([d for d in days if s28 <= d <= end])       # days Google says it ran
+    if budget and ran >= 21:
+        allowed = budget * ran
+        share = last["cost"] / float(allowed)
         if share < BUDGET_LOW:
             out.append({"id": "budgetlow", "title": "Your budget isn’t what’s holding the ad back",
                         "why": "In the last 4 weeks it spent %s of the %s its budget allows. Raising the budget won’t "
                                "bring more leads; Google simply isn’t finding more people to show it to." %
-                               (_dollars(last["cost"]), _dollars(budget * 28))})
+                               (_dollars(last["cost"]), _dollars(allowed))})
         elif share > BUDGET_HIGH and last["leads"]:
             out.append({"id": "budgethigh", "title": "The ad is using nearly all its budget",
                         "why": "%s of %s in 4 weeks. More budget would likely mean more leads, at about %s each." %
-                               (_dollars(last["cost"]), _dollars(budget * 28), _dollars(last["cost"] / last["leads"]))})
+                               (_dollars(last["cost"]), _dollars(allowed), _dollars(last["cost"] / last["leads"]))})
     if last["leads"] >= CPL_MIN_LEADS and prev["leads"] >= CPL_MIN_LEADS:
         a, b = prev["cost"] / prev["leads"], last["cost"] / last["leads"]
         if b > a * CPL_JUMP:
@@ -553,17 +622,18 @@ def tips(days, budget, leads, today):
     for k, v in sorted(by.items(), key=lambda x: -x[1]["n"]):
         if v["n"] >= SERVICE_NO_WORK_MIN and not v["work"]:
             out.append({"id": "svc" + hashlib.sha1(k.encode()).hexdigest()[:8],
-                        "title": "%s: %d leads, none became work" % (k, v["n"]),
-                        "why": "In the last 4 months %d charged leads came for %s and none is a job or a snow account in "
-                               "Job Hub%s. If you don’t want that work, switching that service off in the campaign’s "
+                        "title": "%s: %d leads, none became work yet" % (k, v["n"]),
+                        "why": "In the last 4 months %d paid leads came for %s and none is a job or a new snow account in "
+                               "Job Hub yet%s. If you don’t want that work, switching that service off in the campaign’s "
                                "settings stops paying for it." % (
                                    v["n"], v["service"].lower(), " (%d still a bid)" % v["bids"] if v["bids"] else "")})
-    missed = [l for l in leads if l.get("type") == "call" and l.get("calls") and l.get("talkSecs") == 0
-              and str(l.get("at") or "")[:10] >= s28]
+    missed = [l for l in leads if l.get("type") == "call" and l.get("charged") and l.get("calls")
+              and l.get("talkSecs", 0) < SHORT_CALL_S and str(l.get("at") or "")[:10] >= s28]
     if len(missed) >= 2:
-        out.append({"id": "missed", "title": "%d ad calls in 4 weeks ended with nobody talking" % len(missed),
-                    "why": "Since 1 Oct Google charges a missed call inside your ad hours once the caller waits 20 "
-                           "seconds. If nobody can pick up at some of those hours, shorten the ad schedule."})
+        out.append({"id": "missed", "title": "%d short or missed ad calls in 4 weeks were charged" % len(missed),
+                    "why": "Google charges a call inside your ad hours once the caller waits 20 seconds, even when "
+                           "nobody picks up. If nobody can answer at some of those hours, shorten the ad schedule; "
+                           "and rate these calls (they’re in the money-back list) in case Google gives it back."})
     return out
 
 
@@ -624,8 +694,9 @@ def _call_back_card(db, rec, lead):
         db.collection("boards").document("todo").collection("cards").document("lc" + rec["id"][2:]).create({
             "title": ("📞 Call back " + rec["name"] + " — missed Google ad call")[:200],
             "notes": "\n".join([rec["note"], "Their number: " + rec["phone"],
-                                "On Customers → Leads as " + rec["name"] + ". Google charges a missed call inside your "
-                                "ad hours once they wait 20 seconds, so this one is likely paid for."])[:5000],
+                                "On Customers → Leads as " + rec["name"] + ". If they waited 20 seconds or more inside "
+                                "your ad hours, Google charged for this call: if they don’t want work done, rate it in "
+                                "Google Ads (Media → Website → 📣 Google ad has the link)."])[:5000],
             "checklist": [], "column": col, "order": int(now.timestamp() * 1000), "due": now.date().isoformat(),
             "dueTime": None, "remindMins": None, "hasReminder": False, "remindUids": [], "noReminder": False,
             "type": "phone", "urgency": "high", "labels": [], "color": None, "assignees": [], "jobId": None,
@@ -683,26 +754,43 @@ def sync(db, now=None):
     if not leads_from:
         leads_from = now.strftime("%Y-%m-%dT%H:%M")
         ref.set({"leadsFrom": leads_from}, merge=True)
+    made = dict(conf.get("made") or {})       # Google lead id -> the Job Hub lead made for it, ever
+    fresh = {}
     import leads as leadmail
     services = leadmail._services(db)
     added = []
-    for l in leads:
-        if l["type"] == "call" and l["phone"] and l["match"]["kind"] == "none" and l["at"] >= leads_from:
-            rec = add_lead(db, l, services)
-            l["match"] = {"kind": "known", "id": lead_id_for(l["id"]), "name": (rec or {}).get("name") or "",
-                          "stage": "", "cents": 0}
-            if rec:
-                added.append(rec["id"])
+    for l in reversed(leads):                 # oldest first: a number that calls twice is made a lead once
+        # Only once its call shows (calls): Google's lead can come before its
+        # call's row, and a call it doesn't know the length of isn't judged
+        # missed or not. Once made, never again, even after he deletes it.
+        if l["type"] != "call" or not l["phone"] or not l["calls"] or l["at"] < leads_from or l["id"] in made:
+            continue
+        if l["match"]["kind"] != "none":
+            continue
+        l["match"] = match(l, hub)            # an earlier call this run may have made them a lead already
+        if l["match"]["kind"] != "none":
+            continue
+        rec = add_lead(db, l, services)
+        lid = lead_id_for(l["id"])
+        fresh[l["id"]] = lid
+        hub["people"][lid] = {"name": (rec or {}).get("name") or "", "phone": l["phone"]}
+        hub["byPhone"].setdefault(l["phone"], []).append(("person", lid))
+        l["match"] = {"kind": "known", "id": lid, "name": (rec or {}).get("name") or "", "stage": "", "cents": 0}
+        if rec:
+            added.append(rec["id"])
+    if fresh:
+        ref.set({"made": fresh}, merge=True)
     since = min(days) if days else start
     yesterday = (today - datetime.timedelta(days=1)).isoformat()
     rep = {
         "at": now.isoformat(), "from": since, "budgetCents": budget, "campaigns": campaigns,
         "ocid": str(conf.get("ocid") or ""), "leadsFrom": leads_from,
-        "days": days, "weeks": weeks_of(days, today)[:26], "months": months_of(days),
+        "days": days, "weeks": weeks_of(days, today, leads)[:26], "months": months_of(days),
         "total": dict(_sum(days, since, today.isoformat()), **brought(leads)),
         "last28": _sum(days, (today - datetime.timedelta(days=28)).isoformat(), yesterday),
         "leads": leads[:LEADS_SHOWN], "leadCount": len(leads),
-        "tips": tips(days, budget, leads, today),
+        "toRate": sum(1 for l in leads if l.get("rate")),
+        "tips": tips(days, budget, leads, today), "added": {},
     }
     db.collection(REPORT[0]).document(REPORT[1]).set(rep)
     ref.set({"syncedAt": now.isoformat(), "error": None, "noAccess": None}, merge=True)
@@ -738,22 +826,30 @@ def run(db, now=None):
 
 
 def add_by_hand(db, google_id):
-    """His Add to Leads on a caller in the report: {lead, already} or {error}."""
-    rep = db.collection(REPORT[0]).document(REPORT[1]).get().to_dict() or {}
-    leads_now = rep.get("leads") or []
-    lead = next((l for l in leads_now if str(l.get("id")) == str(google_id)), None)
+    """His Add to Leads on a caller in the report: {lead, already} or {error}.
+    Checked against Job Hub as it is now (the report may be an hour old), and
+    noted in the report's own `added` map, never by rewriting its list (the
+    hourly read may be writing it at the same moment)."""
+    google_id = str(google_id or "")
+    ref = db.collection(REPORT[0]).document(REPORT[1])
+    rep = ref.get().to_dict() or {}
+    lead = next((l for l in rep.get("leads") or [] if str(l.get("id")) == google_id), None)
     if not lead:
         return {"error": "That lead isn’t in the Google Ads report."}
     if not (lead.get("phone") or lead.get("name")):
         return {"error": "Google gave no number or name for that lead."}
+    conf_ref = db.collection(STATE[0]).document(STATE[1])
+    made = (conf_ref.get().to_dict() or {}).get("made") or {}
+    if google_id in made:
+        return {"lead": made[google_id], "already": True}
+    now_match = match(lead, job_hub(db))
+    if now_match["kind"] != "none":
+        return {"lead": now_match.get("id") or "", "already": True, "kind": now_match["kind"]}
     import leads as leadmail
     rec = add_lead(db, lead, leadmail._services(db), card=False)
     lid = lead_id_for(google_id)
-    for l in leads_now:
-        if str(l.get("id")) == str(google_id) and (l.get("match") or {}).get("kind") == "none":
-            l["match"] = {"kind": "known", "id": lid, "name": (rec or {}).get("name") or lead.get("name") or "",
-                          "stage": "", "cents": 0}
-    db.collection(REPORT[0]).document(REPORT[1]).update({"leads": leads_now})
+    conf_ref.set({"made": {google_id: lid}}, merge=True)
+    ref.update({"added." + google_id: lid})
     return {"lead": lid, "already": rec is None}
 
 
@@ -772,13 +868,10 @@ def week_part(db, start, end):
     if not snap.get("at"):
         return {"off": True}
     w = _sum(snap.get("days") or {}, start, end)
-    leads = [l for l in snap.get("leads") or [] if start <= str(l.get("at") or "")[:10] <= end]
-    return {"week": w, "leadsThisWeek": len(leads),
-            "calls": sum(1 for l in leads if l.get("type") == "call"),
-            "messages": sum(1 for l in leads if l.get("type") == "message"),
+    wk = next((x for x in snap.get("weeks") or [] if x.get("start") == start), {})
+    return {"week": w, "calls": wk.get("calls", 0), "messages": wk.get("messages", 0),
             "total": snap.get("total") or {}, "from": snap.get("from"),
-            "tips": (snap.get("tips") or [])[:3],
-            "toRate": sum(1 for l in snap.get("leads") or [] if l.get("rate"))}
+            "tips": (snap.get("tips") or [])[:3], "toRate": snap.get("toRate", 0)}
 
 
 # ---------------------------------------------------------------- setting it up

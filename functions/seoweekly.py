@@ -696,7 +696,7 @@ def _ads_html(a):
     w, t = a.get("week") or {}, a.get("total") or {}
     leads = w.get("leads") or 0
     rows = [["Spent", _money(w.get("cost"))],
-            ["Leads Google charged for", "%g" % leads],
+            ["Paid leads", "%g" % leads],
             ["Cost per lead", _money(w["cost"] / leads) if leads else "—"],
             ["Calls / messages this week", "%d / %d" % (a.get("calls", 0), a.get("messages", 0))]]
     out = ['<h3 style="color:#66418f;margin:16px 0 6px">Google ad</h3>', _table(["", "This week"], rows)]
@@ -704,15 +704,15 @@ def _ads_html(a):
     if since:
         bits = ["%s spent since %s" % (_money(since), _short_day(a.get("from") or "") if a.get("from") else "it began")]
         if t.get("jobs"):
-            bits.append("%d job%s won worth %s" % (t["jobs"], "" if t["jobs"] == 1 else "s", _money(t.get("wonCents"))))
+            bits.append("%d job%s won from it worth %s" % (t["jobs"], "" if t["jobs"] == 1 else "s", _money(t.get("wonCents"))))
         if t.get("snowAccounts"):
-            bits.append("%d snow account%s" % (t["snowAccounts"], "" if t["snowAccounts"] == 1 else "s"))
+            bits.append("%d new snow account%s" % (t["snowAccounts"], "" if t["snowAccounts"] == 1 else "s"))
         if t.get("bids"):
             bits.append("%d open bid%s (%s)" % (t["bids"], "" if t["bids"] == 1 else "s", _money(t.get("bidCents"))))
         out.append('<div style="color:#5a5163">%s.</div>' % escape(", ".join(bits)))
     if a.get("toRate"):
         out.append('<div style="color:#5a5163;margin-top:4px">%d lead%s worth rating in Google Ads for money back: '
-                   'Media → Website → Google Ads lists them.</div>' % (a["toRate"], "" if a["toRate"] == 1 else "s"))
+                   'Media → Website → 📣 Google ad lists them.</div>' % (a["toRate"], "" if a["toRate"] == 1 else "s"))
     for tip in a.get("tips") or []:
         out.append('<div style="margin-top:6px"><b>%s</b><br><span style="color:#5a5163">%s</span></div>' % (
             escape(tip.get("title") or ""), escape(tip.get("why") or "")))
