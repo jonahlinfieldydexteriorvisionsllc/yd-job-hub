@@ -655,6 +655,22 @@ def _digest(request, path, headers):
             print("website trends failed:", e)
             return (json.dumps({"error": str(e)[:300]}), 500, json_headers)
 
+    if path == "/digest/ads-check":
+        # One read-only look at his Google Ads account (googleads.py), the
+        # owner only: which reads Google allows yet and what comes back.
+        if origin_blocked(request):
+            return (json.dumps({"error": "origin not allowed"}), 403, json_headers)
+        try:
+            _caller(request)
+        except PermissionError as e:
+            return (json.dumps({"error": str(e)}), 401, json_headers)
+        import googleads
+        try:
+            return (json.dumps(googleads.check(_db)), 200, json_headers)
+        except Exception as e:                          # noqa: BLE001
+            print("google ads check failed:", e)
+            return (json.dumps({"error": str(e)[:300]}), 500, json_headers)
+
     if path == "/digest/preview":
         if origin_blocked(request):
             return (json.dumps({"error": "origin not allowed"}), 403, json_headers)
