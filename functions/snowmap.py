@@ -179,7 +179,10 @@ def facts(a):
     lines = ["Kind of property: %s" % ("business" if a.get("type") == "commercial" else "home")]
     salt = a.get("saltKind")
     if salt:
-        lines.append("Salt: %s" % {"none": "NO salt here", "paw": "paw-friendly salt", "regular": "salt every visit"}.get(salt, salt))
+        needed = a.get("saltAsNeeded") is True and salt in ("regular", "paw")
+        lines.append("Salt: %s" % {"none": "NO salt here",
+                                   "paw": "paw-friendly salt" + (", only when it's icy" if needed else ""),
+                                   "regular": "salt only when it's icy" if needed else "salt every visit"}.get(salt, salt))
     if a.get("driveSqFt"):
         lines.append("Drive about %s sq ft" % a.get("driveSqFt"))
     if a.get("walkSqFt"):

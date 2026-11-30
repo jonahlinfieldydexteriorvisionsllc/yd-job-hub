@@ -3030,7 +3030,8 @@
   //
   // est.snow (cleanSnow): { mode: tiers|perInch, tiers {'1-3','4-6','6+','9+'}
   //   (cents; '4-6' is the 3–6" price), deeper (6–9"/9"+ boxes out),
-  //   perInchCents, saltCents, paw, extras [{id, name, cents}], laborCents,
+  //   perInchCents, saltCents, paw, saltAsNeeded (salt only when it is
+  //   needed, not every visit), extras [{id, name, cents}], laborCents,
   //   stormNote (this bid's words under the prices; '' = his usual), areas [ids], areasOther, areasSet (picked by hand), type
   //   (residential|commercial, null = from the Business name), crewNotes }.
   // The area ids are estimates.py SNOW_AREAS too (Claude may give them).
@@ -3091,6 +3092,7 @@
       perInchCents: c(s.perInchCents),
       saltCents: c(s.saltCents),
       paw: s.paw === true ? true : s.paw === false ? false : null,
+      saltAsNeeded: s.saltAsNeeded === true,
       extras: (Array.isArray(s.extras) ? s.extras : []).filter(x => x && typeof x === 'object').slice(0, 12)
         .map(x => ({ id: safeId(x.id) || newId('sx'), name: String(x.name || '').slice(0, 60), cents: c(x.cents) })),
       laborCents: c(s.laborCents),
@@ -3163,7 +3165,8 @@
                    text: [head, prices, per].filter(Boolean).join('\n\n') }];
     if (s.saltCents > 0) {
       out.push({ kind: 'salt', qbItem: items.salt || '', title: 'Salt per application', cents: s.saltCents,
-                 text: (s.paw ? w.saltPaw : w.saltPlain) + '\n\n*price per application*' });
+                 text: (s.paw ? w.saltPaw : w.saltPlain) + (s.saltAsNeeded && w.saltWhenNeeded ? '\n' + w.saltWhenNeeded : '') +
+                   '\n\n*price per application*' });
     }
     s.extras.forEach(x => {
       const name = String(x.name || '').trim();
@@ -3344,7 +3347,8 @@
 
       '<h4 class="est-h">Salt <span class="muted">— each application; leave empty for none</span></h4>' +
       '<div class="snb-prices">' + moneyBox('salt', '', s.saltCents, 'Salt per application', ro, snowYours('salt', type)) + '</div>' +
-      '<div class="stage-steps">' + snowChip(!!s.paw, "estSnowTap('paw')", '🐾 Paw-friendly ice melt', ro) + '</div>' +
+      '<div class="stage-steps">' + snowChip(!!s.paw, "estSnowTap('paw')", '🐾 Paw-friendly ice melt', ro) +
+        snowChip(!!s.saltAsNeeded, "estSnowTap('needed')", '🧊 Only when it’s needed', ro) + '</div>' +
 
       '<h4 class="est-h">Extras <span class="muted">— each visit, e.g. a back deck</span></h4>' +
       (s.extras.length ? '<div class="snb-extras">' + s.extras.map(x => '<div class="snb-extra">' +
@@ -3500,6 +3504,7 @@
       s.areasSet = true;
     } else if (what === 'mode') s.mode = v === 'perInch' ? 'perInch' : 'tiers';
     else if (what === 'paw') s.paw = !s.paw;
+    else if (what === 'needed') s.saltAsNeeded = !s.saltAsNeeded;
     else if (what === 'deeper') s.deeper = true;
     else if (what === 'storm') s.stormNote = '';
     else if (what === 'xadd') {
@@ -3557,7 +3562,7 @@
     SNOW_TIERS.forEach(t => { prices[t[0]] = dollars(s.tiers[t[0]]); });
     return { type: snowType(s, d ? d.business || '' : null), areas: s.areas.slice(), areasOther: s.areasOther, mode: s.mode,
              prices: prices, perInch: { dollars: dollars(s.perInchCents), over: snowOver(s) },
-             salt: { dollars: dollars(s.saltCents), paw: !!s.paw },
+             salt: { dollars: dollars(s.saltCents), paw: !!s.paw, onlyWhenNeeded: !!s.saltAsNeeded },
              extras: s.extras.map(x => ({ name: x.name, dollars: dollars(x.cents) })),
              laborDollars: dollars(s.laborCents), crewNotes: s.crewNotes };
   }
@@ -3646,7 +3651,7 @@
     const total = lines.reduce((a, l) => a + (l.cents || 0), 0);
     if (email) {
       if (!to) { showToast('Add the customer’s email on the job first'); return; }
-      if (!(await ydConfirm(cents(s.tiers['1-3']) + ' per push (1–3")' + (s.saltCents > 0 ? ', salt ' + cents(s.saltCents) + ' per application' : ''),
+      if (!(await ydConfirm(cents(s.tiers['1-3']) + ' per push (1–3")' + (s.saltCents > 0 ? ', salt ' + cents(s.saltCents) + ' per application' + (s.saltAsNeeded ? ' when needed' : '') : ''),
         { title: (q.sentAt ? 'Email the updated snow bid' : 'Email this snow bid') + ' to ' + to + ' from QuickBooks?', ok: 'Email it' }))) return;
       if (currentJobId !== startJob || saving || qbAsking) return;
     }

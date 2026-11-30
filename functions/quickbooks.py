@@ -2695,6 +2695,40 @@ def _salt_in_words(desc):
     return None
 
 
+# Salt only when it is needed, not every visit (Jonah, 30 Nov 2026: a
+# customer who wants it only when icy). A bid made in Job Hub says it under
+# its salt line (pricing.js snowBid.saltWhenNeeded: "Spread only when it's
+# needed"); one he writes by hand may say "as needed".
+SALT_NEEDED = re.compile(
+    r"\b(?:as|when|if|unless)[ -](?:it[’']?s\s+|it\s+is\s+)?(?:needed|necessary)\b"
+    r"|\b(?:when|if)\s+(?:it[’']?s\s+|it\s+is\s+|conditions\s+are\s+|the\s+\w+\s+(?:is|are)\s+)?(?:icy|slick)\b"
+    r"|\bwhen\s+(?:there\s+is\s+)?ice\b", re.I)
+
+
+def _says_needed(text):
+    """The words say salt only when needed -- not "not as needed"/"no ... as
+    needed" (an every-visit estimate saying what it isn't)."""
+    for m in SALT_NEEDED.finditer(str(text or "")):
+        if not re.search(r"\b(?:not|no)\s+$", text[max(0, m.start() - 6):m.start()], re.I):
+            return True
+    return False
+
+
+def _salt_as_needed(lines):
+    """True when the estimate says its salt goes down only when it is needed:
+    on a Salt line's words, or on the row of a visit's words that prices salt
+    (_salt_in_words)."""
+    for short, item, ln in lines:
+        desc = str(ln.get("Description") or "")
+        if SALT_ITEM.search(short):
+            if _says_needed(desc):
+                return True
+            continue
+        if any(SALT_SAID.search(row) and _says_needed(row) for row in desc.splitlines()):
+            return True
+    return False
+
+
 def _snow_terms(lines):
     """The account's price per visit (snow.js pricing: tiers 1-3 / 4-6 / 6+ /
     9+, or 1-3 plus so much an inch above), its hourly labour, the extras
@@ -2882,6 +2916,13 @@ def _snow_place(db, accounts, e, cust, lines, parts, name, site, ref, crew_notes
     cust_id = str((e.get("CustomerRef") or {}).get("value") or "") or None
     if have:
         db.collection("snowAccounts").document(have).collection("private").document("rates").set({"fromQb": ref}, merge=True)
+        # His prices stand on an account he already has; but a customer who
+        # asked this time for salt only when it is needed is told to the crew
+        # (turned on only, never off: unticking stays his).
+        if accounts[have].get("saltKind") in ("regular", "paw") and accounts[have].get("saltAsNeeded") is not True \
+                and _salt_as_needed(lines):
+            db.collection("snowAccounts").document(have).set({"saltAsNeeded": True}, merge=True)
+            accounts[have]["saltAsNeeded"] = True
         return have, False
     pricing, labor, extras, notes, salt = _snow_terms(lines)
     paw = any(re.search(r"paw", str(x.get("name") or ""), re.I) for x in extras if x.get("per") == "application")
@@ -2916,6 +2957,9 @@ def _snow_place(db, accounts, e, cust, lines, parts, name, site, ref, crew_notes
         # priced salt, paw-friendly or not -- or priced none, so none goes
         # down there (Jonah, 10 Nov 2026).
         "saltKind": ("paw" if paw else "regular") if salt else "none", "pawSalt": bool(salt and paw),
+        # Salt only when it is needed, when the estimate says so (snow.js
+        # saltAsNeeded: the stop says "only if it's icy or slick").
+        "saltAsNeeded": bool(salt and _salt_as_needed(lines)),
         "fromQuickBooks": {"estimateId": str(e.get("Id")), "docNumber": str(e.get("DocNumber") or "")},
         "customerId": cust_id,
     }

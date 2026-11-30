@@ -1484,6 +1484,11 @@
       'and billing is done for each visit)',
     saltPaw: 'paw-friendly ice melt spread on drive/walkways',
     saltPlain: 'ice melt spread on drive/walkways',
+    // Under the salt line when the bid says salt only when it is needed (a
+    // customer who wants it when icy, not every visit). quickbooks.py reads
+    // these words back when the customer says yes (SALT_NEEDED), so keep
+    // "when it's needed" (or "as needed") in them.
+    saltWhenNeeded: 'Spread only when it’s needed (icy or slick conditions)',
     laborNote: '',
     items: {
       residential: 'Seasonal Services:Snow Removal:Residential Snow Removal',
@@ -1498,6 +1503,7 @@
     ['pricedNote', 'Above the prices', ''], ['stormNote', 'Under the prices — a home', ''],
     ['stormNoteBusiness', 'Under the prices — a business', ''],
     ['saltPaw', 'Salt line — paw-friendly', ''], ['saltPlain', 'Salt line — ordinary ice melt', ''],
+    ['saltWhenNeeded', 'Under the salt line — salt only when it’s needed', 'keep “when it’s needed” in it'],
     ['laborNote', 'Under “Labor - $X/man hour”', 'optional']];
   const SNOW_ITEMS = [['residential', 'A home’s visit'], ['commercial', 'A business’s visit'], ['salt', 'Salt'], ['labor', 'Labor per man-hour']];
   // His words where he has set them, SNOW_BID's where not (blank = the usual).
@@ -1624,6 +1630,7 @@
     'snowBid.stormNoteBusiness': ['Snow bid — under the prices (a business)', 'text', 'snow'],
     'snowBid.saltPaw': ['Snow bid — paw-friendly salt line', 'text', 'snow'],
     'snowBid.saltPlain': ['Snow bid — salt line', 'text', 'snow'],
+    'snowBid.saltWhenNeeded': ['Snow bid — salt only when needed', 'text', 'snow'],
     'snowBid.laborNote': ['Snow bid — under the labor rate', 'text', 'snow'],
     'snowBid.items.residential': ['Snow bid — QuickBooks product, a home', 'text', 'snow'],
     'snowBid.items.commercial': ['Snow bid — QuickBooks product, a business', 'text', 'snow'],

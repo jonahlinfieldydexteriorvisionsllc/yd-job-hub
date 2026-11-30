@@ -63,6 +63,11 @@
   // Whether the crew salt here: 'none', 'regular', 'paw', or '' when nobody
   // has said (an account from before this was asked).
   const saltKindOf = a => (a && ['none', 'regular', 'paw'].indexOf(a.saltKind) !== -1 ? a.saltKind : '');
+  // Salt only when it is needed (icy or slick), not every visit: a customer
+  // who asked for it so (Jonah, 30 Nov 2026: "include salt price but only
+  // for as needed"). Only for a property that gets salt; his rule for the
+  // rest stays salt every visit.
+  const saltAsNeeded = a => !!(a && a.saltAsNeeded === true && ['regular', 'paw'].indexOf(saltKindOf(a)) !== -1);
   // The salt badge every screen shows for an account (the Snow tab, the
   // route, a storm's stops), so the crew never salt where it isn't wanted
   // or put rock salt where only paw salt may go (Jonah, 10 Nov 2026).
@@ -72,8 +77,12 @@
   function saltTag(a, unset) {
     const k = saltKindOf(a);
     if (k === 'none') return '<span class="snow-tag nosalt">🚫 No salt</span>';
-    if (k === 'paw') return '<span class="snow-tag paw">🐾 Paw salt only</span>';
-    if (k === 'regular') return '<span class="snow-tag salt">🧂 Salt</span>';
+    const needed = saltAsNeeded(a);
+    if (k === 'paw') return '<span class="snow-tag paw"' + (needed ? ' title="Paw-friendly salt only, and only if it’s icy after plowing"' : '') +
+      '>🐾 Paw salt only' + (needed ? ', as needed' : '') + '</span>';
+    if (k === 'regular') return needed
+      ? '<span class="snow-tag salt" title="Salt only if it’s icy after plowing, not every visit">🧂 Salt as needed</span>'
+      : '<span class="snow-tag salt">🧂 Salt</span>';
     if (a && a.saltApplies) return '<span class="snow-tag salt">salt</span>';
     return unset ? '<span class="snow-tag saltq" title="Edit the account and say whether it gets salt">Salt not set</span>' : '';
   }
@@ -408,6 +417,7 @@
     priceVisit,
     saltPerApplication,
     saltKindOf,
+    saltAsNeeded,
     saltTag,
     resolveTier,
     render,
@@ -836,6 +846,7 @@
     // Salt: none, ordinary or paw-friendly, as the crew are told on the
     // route -- left unset ('') on an account nobody has said for yet.
     set('sfSaltKind', saltKindOf(a));
+    tick('sfSaltAsNeeded', !!(a && a.saltAsNeeded === true));
     const app = saltAppExtra(p);
     set('sfSaltApp', app && dollars(app.cents));
 
@@ -873,6 +884,10 @@
   window.sfSaltKind = function (kind) {
     const box = document.getElementById('sfSaltKind');
     if (box) box.value = kind;
+    // No salt: "only when needed" goes with it, so picking salt again later
+    // doesn't bring back a tick nobody sees now.
+    const needed = document.getElementById('sfSaltAsNeeded');
+    if (needed && kind === 'none') needed.checked = false;
     snowFormToggle();
   };
 
@@ -888,9 +903,12 @@
     const charge = document.getElementById('sfSaltCharge');
     if (charge) charge.hidden = !(kind === 'regular' || kind === 'paw');
     const hint = document.getElementById('sfSaltHint');
+    const needed = checked('sfSaltAsNeeded');
     if (hint) hint.textContent = kind === 'none' ? 'The crew see “🚫 No salt” on this stop and aren’t asked for salt.'
-      : kind === 'paw' ? 'The crew see “🐾 Paw salt only” on this stop.'
-      : kind === 'regular' ? 'The crew see “🧂 Salt” on this stop.'
+      : kind === 'paw' ? (needed ? 'The crew see “🐾 Paw salt only, as needed”: paw salt only if it’s icy after plowing.'
+        : 'The crew see “🐾 Paw salt only” on this stop, and put it down every visit.')
+      : kind === 'regular' ? (needed ? 'The crew see “🧂 Salt as needed”: salt only if it’s icy after plowing.'
+        : 'The crew see “🧂 Salt” on this stop, and salt it every visit.')
       : 'Not set yet: pick one, so the crew know whether to salt here.';
     const noLabor = checked('sfNoLabor');
     document.getElementById('sfLabor').disabled = noLabor;
@@ -924,7 +942,7 @@
       labor: checked('sfNoLabor') ? null : money('sfLabor'), perInchOn: checked('sfPerInchOn'),
       t13: money('sfT13'), t46: money('sfT46'), t6: money('sfT6'), t9: money('sfT9'),
       perInchAmt: money('sfPerInchAmt'), perInchAbove: parseInt(val('sfPerInchAbove'), 10) || 3, saltAmt: money('sfSaltAmt'),
-      saltKind: val('sfSaltKind'), saltApp: money('sfSaltApp'),
+      saltKind: val('sfSaltKind'), saltApp: money('sfSaltApp'), saltAsNeeded: checked('sfSaltAsNeeded'),
     };
     const mySeq = formSeq;
 
@@ -1012,6 +1030,8 @@
       saltApplies: form.saltKind ? form.saltKind !== 'none' : !!(form.saltOn || form.saltApp),
       saltKind: form.saltKind || null,
       pawSalt: form.saltKind === 'paw',
+      // Salt only when it is needed: only said for a property that gets salt.
+      saltAsNeeded: (form.saltKind === 'regular' || form.saltKind === 'paw') && !!form.saltAsNeeded,
     };
     // No salt means nothing charged for it.
     const salts = form.saltKind !== 'none';

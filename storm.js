@@ -1149,7 +1149,8 @@
   // shows that in red instead of a salt box, so nobody salts it out of
   // habit -- no salt is recorded for it -- with one deliberate way to say
   // they did anyway (the customer asked on the spot). A paw-salt property
-  // says so over its box.
+  // says so over its box. One that takes salt only when it is needed says
+  // that instead of "every visit", and its 0 reads "Not needed this time".
   const saltAnyway = {};      // stop id -> the crew said they salted a no-salt property
   function saltPart(sid, s, a) {
     const kind = window.YDSnow && YDSnow.saltKindOf ? YDSnow.saltKindOf(a) : '';
@@ -1157,12 +1158,17 @@
       return '<div class="salt-warn none">🚫 <b>No salt here.</b> Don’t put any down at this property.</div>' +
         '<button type="button" class="btn btn-sm salt-anyway" onclick="saltAnywayOn(\'' + sid + '\')">They asked for salt today</button>';
     }
-    const every = kind === 'regular' || kind === 'paw';
-    return (kind === 'paw' ? '<div class="salt-warn paw">🐾 <b>Paw-friendly salt only, every visit.</b> Never rock salt here.</div>'
-      : kind === 'regular' ? '<div class="salt-note">🧂 Salt goes down here every visit.</div>'
+    const salts = kind === 'regular' || kind === 'paw';
+    const needed = salts && !!(window.YDSnow && YDSnow.saltAsNeeded && YDSnow.saltAsNeeded(a));
+    return (kind === 'paw' ? (needed
+        ? '<div class="salt-warn paw">🐾 <b>Paw-friendly salt only, and only if it’s icy after plowing.</b> Skip it if it’s bare or just wet. Never rock salt here.</div>'
+        : '<div class="salt-warn paw">🐾 <b>Paw-friendly salt only, every visit.</b> Never rock salt here.</div>')
+      : kind === 'regular' ? (needed
+        ? '<div class="salt-note">🧂 <b>Salt only if it’s icy after plowing</b> — skip it if it’s bare or just wet. Not every visit.</div>'
+        : '<div class="salt-note">🧂 Salt goes down here every visit.</div>')
       : kind === 'none' ? '<div class="salt-warn none">🚫 This property doesn’t get salt — only if they asked for it today.</div>' : '') +
       stepper(sid, 'lbs', kind === 'paw' ? 'Paw salt used (lbs)' : 'Salt used (lbs)', num(s.saltLbs, ''), SALT_STEP) +
-      saltChips(sid, s, every ? '🚫 Didn’t salt this time' : '');
+      saltChips(sid, s, needed ? '🚫 Not needed this time' : salts ? '🚫 Didn’t salt this time' : '');
   }
   window.saltAnywayOn = function (id) {
     if (!stops[id]) return;
