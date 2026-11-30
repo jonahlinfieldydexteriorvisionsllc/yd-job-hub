@@ -302,6 +302,8 @@
           (a.type === 'commercial' ? '<span class="snow-tag commercial">commercial</span>' : '') +
           saltTag(a, edits) +
           (a.minTriggerInches > 1 ? '<span class="snow-tag trigger">' + a.minTriggerInches + '"+ only</span>' : '') +
+          // Gone back to during a storm (storm.js Go back box).
+          (a.reclear === true ? '<span class="snow-tag keepopen" title="Kept open during a storm: the crew goes back each time it reaches its trigger">↩ keep open</span>' : '') +
           (a.lat == null ? '<span class="snow-tag nolocation" title="Not found on the map yet, so it goes at the end of the route">no location</span>' : '') +
           (held ? '<span class="snow-tag hold">on hold</span>' : '') +
           // No map knows the address: place it by hand (pinplace.js).
@@ -813,6 +815,7 @@
     set('sfNotes', a && a.areaNotes);
     set('sfTrigger', String((a && a.minTriggerInches) || 1));
     set('sfWindow', (a && a.serviceWindow) || 'standard');
+    tick('sfReclear', a && a.reclear === true);
     set('sfDrive', a && a.driveSqFt); set('sfWalk', a && a.walkSqFt);
 
     const pr = p && p.pricing;
@@ -913,7 +916,7 @@
     // the lookup can take ten seconds, and the form can be closed -- or
     // opened on another account -- in the meantime (see formSeq below).
     const form = {
-      type: val('sfType'), trigger: parseInt(val('sfTrigger'), 10) || 1, window: val('sfWindow'),
+      type: val('sfType'), trigger: parseInt(val('sfTrigger'), 10) || 1, window: val('sfWindow'), reclear: checked('sfReclear'),
       notes: val('sfNotes').trim(), drive: parseInt(val('sfDrive'), 10) || null, walk: parseInt(val('sfWalk'), 10) || null,
       saltOn: checked('sfSaltOn'), phone: val('sfPhone').trim(), email: val('sfEmail').trim().toLowerCase(),
       labor: checked('sfNoLabor') ? null : money('sfLabor'), perInchOn: checked('sfPerInchOn'),
@@ -995,6 +998,9 @@
       season: (existing && existing.season) || seasonNow(),
       minTriggerInches: form.trigger,
       serviceWindow: form.window,
+      // Kept open during a storm: gone back to each time it reaches its
+      // trigger (storm.js Go back box). Public -- the crew's screen reads it.
+      reclear: !!form.reclear,
       areaNotes: form.notes,
       vacationHolds: (existing && existing.vacationHolds) || [],
       driveSqFt: form.drive,

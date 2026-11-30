@@ -337,7 +337,18 @@ service cloud.firestore {
               && stopFiguresAreNumbers()
               && stormOpen());
 
-        allow delete: if canChange('billing') || (canChange('snow') && stormOpen());
+        // The crew may take off a visit put in after the first (storm.js
+        // "Go back next", "Run the route again") that turned out not to be
+        // needed -- only one nobody has arrived at, skipped or departed, so
+        // nothing worked or billed can go. Pass 1, the route itself, stays.
+        allow delete: if canChange('billing') || (canChange('snow') && stormOpen())
+          || (isWorker()
+              && stormOpen()
+              && resource.data.get('pass', 1) is number
+              && resource.data.get('pass', 1) > 1
+              && resource.data.get('arrivedAt', null) == null
+              && resource.data.get('departedAt', null) == null
+              && resource.data.get('skipped', false) != true);
       }
 
       // Computed billing and totals.

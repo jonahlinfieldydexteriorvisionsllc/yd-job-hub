@@ -6679,3 +6679,28 @@ html[data-night] .sr-sw.on { background:var(--brand-2); border-color:var(--brand
   .sr-bar-row { grid-template-columns:minmax(0, 96px) minmax(0, 1fr); gap:3px 10px; }
   .sr-bar-n { grid-column:1 / -1; text-align:left; }
 }
+
+/* ---- Storm: going back to lots kept open, the next round, the clock ----
+   (storm.js goBackHtml, clockBackHtml, allDoneHtml; Jonah, 30 Nov 2026).
+   Big targets for gloves; the orange of "due" so the box reads as a job
+   waiting, in the night colours too (the tokens change at night). */
+.snow-tag.keepopen { background:var(--st-due-soft); color:var(--st-due-ink); }
+#stormWrap .goback { margin:10px 0 12px; padding:8px 12px 2px; border:2px solid var(--st-due); border-radius:12px;
+                     background:var(--st-due-soft); color:var(--text); scroll-margin-top:8px; }
+#stormWrap .goback-head { font-size:12px; font-weight:700; color:var(--st-due-ink); line-height:1.35; }
+#stormWrap .goback-row { display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:10px; align-items:center; padding:8px 0; }
+#stormWrap .goback-row + .goback-row { border-top:1px solid var(--border); }
+#stormWrap .goback-main { display:flex; flex-direction:column; gap:1px; min-width:0; }
+#stormWrap .goback-main b { font-size:15px; line-height:1.25; overflow-wrap:anywhere; }
+#stormWrap .goback-when { font-size:13px; font-weight:600; }
+#stormWrap .goback .btn { text-transform:none; letter-spacing:.2px; }
+#stormWrap .goback-next { min-height:48px; padding:0 14px; font-size:15px; font-weight:700; white-space:nowrap; }
+#stormWrap .goback-on { min-height:44px; padding:0 12px; font-size:13px; white-space:nowrap; }
+#stormWrap .storm-clockback { display:flex; flex-direction:column; gap:10px; margin:12px 0; padding:12px; border:2px solid var(--brand);
+                              border-radius:12px; background:var(--surface-2); color:var(--text); font-size:15px; font-weight:600; }
+html[data-night] #stormWrap .storm-clockback { border-color:var(--brand-2); }
+#stormWrap .storm-clockback .btn { min-height:52px; font-size:15px; text-transform:none; letter-spacing:.2px; max-width:440px; }
+#stormWrap .storm-alldone { display:flex; flex-direction:column; gap:12px; margin-top:24px; padding:16px; border:2px solid var(--pos);
+                            border-radius:12px; background:var(--pos-soft); color:var(--text); }
+#stormWrap .storm-alldone-say { font-size:16px; font-weight:700; }
+#stormWrap .storm-alldone .hint { margin:0; color:var(--text); opacity:.85; }

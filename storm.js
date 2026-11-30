@@ -55,6 +55,14 @@
   let pastSalt = {}, pastSaltFor = null;
   // The storm-shift clock-out, held while an Undo is up (see checkDone).
   let fromServer = false, holdDoneUntil = 0, doneTimer = null;
+  // How long after the last stop the storm's shifts are left running before
+  // they end (at the last stop's time): room to run the route again, or go
+  // back to a lot, with nobody clocked out. The same as the server's
+  // (functions/autoclock.py STORM_GRACE_MS) -- keep the two the same.
+  const STORM_GRACE_MS = 3 * 60 * 1000;
+  // The "cleared ... ago" times on the Go back box are put right every
+  // minute in place (never a redraw: buttons must not move under a thumb).
+  let sinceTimer = null;
 
   // Where the truck sets out from -- the first leg of every route is measured
   // from here, so it changes the whole order. Read from settings; the middle
@@ -187,7 +195,10 @@
   }
   const nameOf = s => accountFor(s).name || s.accountId || 'this stop';
   const myUid = () => (window.YDAuth && window.YDAuth.user && window.YDAuth.user.uid) || '';
-  const sortedStops = () => Object.values(stops).sort((a, b) => a.order - b.order);
+  // By `order`, then by id: two visits put in at the same moment with the
+  // same order read the same on every phone.
+  const sortedStops = () => Object.values(stops).sort((a, b) =>
+    (num(a.order, 0) - num(b.order, 0)) || (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0));
 
   // "Undo" beside the news where the app has it (app.js showUndo), else the
   // plain message.
@@ -231,8 +242,11 @@
     const s = named || currentStop(list);
     if (!s) return;
     // The first stop: the storm's heading too, so the count stays in view.
-    const el = s === list[0] ? document.getElementById('stormWrap')
+    // The Go back box drawn just above the stop comes on screen with it.
+    let el = s === list[0] ? document.getElementById('stormWrap')
       : document.getElementById('stop-' + safeId(s.id));
+    const box = document.getElementById('goBackBox');
+    if (box && el && el.id !== 'stormWrap' && box.nextElementSibling === el) el = box;
     const still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start', behavior: still ? 'auto' : 'smooth' });
   }
@@ -310,6 +324,7 @@
       wrap.innerHTML = '';
       wrap.hidden = true;
       if (accountsWrap) accountsWrap.closest('.section').hidden = false;
+      clearInterval(sinceTimer); sinceTimer = null;
       return;
     }
 
@@ -323,10 +338,14 @@
     const done = list.filter(s => s.departedAt || s.skipped).length;
     const openStop = list.find(s => s.arrivedAt && !s.departedAt && !s.skipped);
     const next = list.find(s => !s.arrivedAt && !s.skipped);
+    const allDone = list.length > 0 && done === list.length;
     // Reordering ends with its storm, or once fewer than two stops can move.
     const movable = list.filter(movesFree).length;
     if (reordering && (reordering !== storm.id || movable < 2)) reordering = null;
     const ordering = !!reordering;
+    const cur = ordering ? null : currentStop(list);
+    // Visits put in that nobody has started: "Snow stopped" takes them off.
+    const extras = extrasWaiting().length;
 
     wrap.innerHTML =
       '<div class="section">' +
@@ -349,18 +368,28 @@
               (storm.crewNames ? ' · ' + esc(storm.crewNames) : '') + '</span>' +
             (openStop ? '<span class="storm-onsite">on site at ' + esc(accountFor(openStop).name) + '</span>' : '') +
           '</div>' +
+          clockBackHtml(list) +
+          // The Go back box: just above the stop being worked (or the next
+          // one), where the list is brought to (showCurrent); at the top when
+          // there is none.
+          (ordering || cur ? '' : goBackHtml(list)) +
           orderBarHtml(movable, ordering) +
+          // Numbered by place in the list, not by `order`: a visit put in
+          // between two stops (Go back next) is given an order between theirs.
           (ordering
-            ? list.map((s, i) => reorderRow(s, list[i - 1], list[i + 1])).join('') +
+            ? list.map((s, i) => reorderRow(s, list[i - 1], list[i + 1], i + 1)).join('') +
               // A Done at the foot as well: a long route is scrolled through.
               '<div class="stop-order stop-order-end"><button type="button" class="btn btn-filled stop-order-btn" onclick="stopReorder(false)">✓ Done reordering</button></div>'
-            : list.map(s => renderStop(s, next && next.id)).join('')) +
+            : list.map((s, i) => (s === cur ? goBackHtml(list) : '') + renderStop(s, next && next.id, i + 1)).join('')) +
+          // Every stop done: run it all again (a big storm hits every
+          // property more than once), for whoever is working the storm.
+          (allDone && !ordering ? allDoneHtml(list) : '') +
           // The end of the night, well apart from the last stop's buttons and
           // each on its own row: a thumb reaching for that stop's Depart must
           // not land on Close.
-          (runs || bills ? '<div class="storm-end">' +
-            (runs && done === list.length && list.length
-              ? '<div class="storm-end-row"><button class="btn btn-accent storm-end-btn" onclick="anotherRound()">Run the route again</button></div>' : '') +
+          (runs || bills || extras ? '<div class="storm-end">' +
+            (extras ? '<div class="storm-end-row"><button class="btn btn-sm storm-end-btn" onclick="snowStopped()">Snow stopped? Take off the ' +
+              extras + ' visit' + (extras === 1 ? '' : 's') + ' nobody has started</button></div>' : '') +
             (runs ? '<div class="storm-end-row"><button class="btn btn-sm" onclick="addStormStop()">+ Add a stop</button></div>' : '') +
             (bills ? '<div class="storm-end-row"><button class="btn btn-filled storm-end-btn" onclick="closeStorm()">Close storm &amp; work out billing</button></div>' : '') +
             (runs ? '<div class="storm-end-row"><button class="btn btn-danger btn-sm" onclick="abandonStorm()">Abandon</button></div>' : '') +
@@ -372,6 +401,289 @@
       if (el && el.tagName === 'INPUT') { el.focus(); try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) {} }
     }
     if (scrollWanted) showCurrent(list);
+    if (!sinceTimer) sinceTimer = setInterval(freshenSince, 60000);
+  }
+
+  // ------------------------------------------------ going back during a storm
+  //
+  // Jonah, 30 Nov 2026: the commercial lots on a 1" trigger (two now, a
+  // third to come) "we may need to make stops during routes to go
+  // back and reclear them. i want the crew to be able to do this easily
+  // during storms." An account marked Keep it open (snow.js, `reclear`) is
+  // listed in a small box drawn just above the stop being worked (so it is
+  // on screen when the list comes to that stop), with how long ago it was
+  // last cleared and one tap to make another visit to it the very next stop.
+  // Every visit is its own billed pass, as "Run the route again" always
+  // was -- and a visit nobody works bills nothing (closeStorm bills departed
+  // stops only), so the tap needs no question: Undo takes it straight back,
+  // and "Not needed" takes it off later (as a skip, so the record stays and
+  // the storm's clock ends when it should).
+  const keepsOpen = a => !!(a && a.reclear === true);
+  const stopWhen = s => s.departedAt || (s.skipped ? s.skippedAt : '') || '';
+  const isWaiting = s => !s.arrivedAt && !s.skipped;
+  // The skips that come back on another round or a Go back: the place had
+  // too little snow, was blocked, or the visit was put off. "Cancelled by
+  // customer" and a reason typed in stay skipped.
+  const NOT_NEEDED = 'Not needed', SNOW_STOPPED = 'Snow stopped';
+  const COMES_BACK = [SKIP_REASONS[0], SKIP_REASONS[1], SKIP_REASONS[3], NOT_NEEDED, SNOW_STOPPED];
+  const comesBack = s => !!(s && s.skipped && !s.arrivedAt && COMES_BACK.indexOf(s.skipReason) >= 0);
+  // The highest `order` on the list (-1 with none): "at the end" is one past it.
+  const maxOrder = list => list.reduce((m, s) => Math.max(m, num(s.order, 0)), -1);
+  // An account's visits on this storm, in route order; its latest (highest pass).
+  const visitsOf = id => sortedStops().filter(s => s.accountId === id);
+  const latestOf = id => visitsOf(id).sort((a, b) => num(b.pass, 1) - num(a.pass, 1))[0] || null;
+  // Its visit still to do, once it has had one already (a pass 1 still
+  // ahead on the route is just the route, not a going back).
+  function goingBack(id) {
+    const v = visitsOf(id);
+    if (!v.some(s => s.departedAt || s.skipped)) return null;
+    return v.find(isWaiting) || null;
+  }
+  // Its last finished visit (departed, or skipped).
+  function lastDone(id) {
+    return visitsOf(id).filter(s => s.departedAt || s.skipped)
+      .sort((a, b) => String(stopWhen(b)).localeCompare(String(stopWhen(a))))[0] || null;
+  }
+  // "12 min ago", "1 h 5 min ago".
+  function agoWords(iso) {
+    const t = Date.parse(iso);
+    if (!isFinite(t)) return '';
+    const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+    if (m < 1) return 'just now';
+    return (m >= 60 ? Math.floor(m / 60) + ' h ' + (m % 60) + ' min' : m + ' min') + ' ago';
+  }
+  function freshenSince() {
+    if (!storm) return;
+    document.querySelectorAll('#stormWrap [data-since]').forEach(n => {
+      const w = agoWords(n.getAttribute('data-since'));
+      if (w) n.textContent = w;
+    });
+  }
+  // A short first name for "put in by".
+  function myShortName() {
+    const u = (window.YDAuth && window.YDAuth.user) || {};
+    return String(u.displayName || String(u.email || '').split('@')[0] || '').trim().split(/\s+/)[0].slice(0, 30);
+  }
+
+  // The box: one line per kept-open lot that has had a visit and is not
+  // being worked. Its height is kept small -- it sits above the stop being
+  // worked on a phone.
+  function goBackHtml(list) {
+    const accounts = (window.YDSnow && YDSnow.accounts()) || {};
+    const ids = [];
+    list.forEach(s => { if (keepsOpen(accounts[s.accountId]) && ids.indexOf(s.accountId) < 0) ids.push(s.accountId); });
+    const rows = [], triggers = {};
+    ids.forEach(id => {
+      const a = accounts[id];
+      const v = visitsOf(id);
+      if (v.some(s => s.arrivedAt && !s.departedAt && !s.skipped)) return;     // being worked now
+      const last = lastDone(id);
+      if (!last) return;                                                        // still ahead on the route
+      triggers[num(a.minTriggerInches, 1) || 1] = true;
+      const waiting = goingBack(id);
+      const when = stopWhen(last);
+      const ago = agoWords(when);
+      const said = (last.skipped ? 'skipped' : 'cleared') +
+        (ago ? ' <span data-since="' + esc(when) + '">' + esc(ago) + '</span>' : '') +
+        (!last.skipped && num(last.inchesCleared, null) != null ? ' · ' + num(last.inchesCleared, 0) + '"' : '');
+      const sid = safeId(id);
+      rows.push({ at: waiting ? '~' : (when || ' '), html:
+        '<div class="goback-row' + (waiting ? ' going' : '') + '">' +
+          '<div class="goback-main"><b>' + esc(a.name || id) + '</b><span class="goback-when">' + said + '</span></div>' +
+          (waiting
+            ? '<button type="button" class="btn btn-sm goback-on" onclick="YDStorm.focusStop(\'' + safeId(waiting.id) + '\')">↩ Stop ' +
+                (list.indexOf(waiting) + 1) + '</button>'
+            : '<button type="button" class="btn btn-filled goback-next" onclick="goBack(\'' + sid + '\',\'next\')">↩ Go back next</button>') +
+        '</div>' });
+    });
+    if (!rows.length) return '';
+    // The longest since it was cleared first; ones already on the list last.
+    rows.sort((x, y) => String(x.at).localeCompare(String(y.at)));
+    // "Trigger" is the office's word: said as the snow that has to fall.
+    const t = Object.keys(triggers);
+    const head = t.length === 1
+      ? '↩ Keep these open — go back once about ' + t[0] + ' inch' + (t[0] === '1' ? '' : 'es') + ' more has fallen'
+      : '↩ Keep these open — go back once each has its usual snow again';
+    return '<div class="goback" id="goBackBox" role="group" aria-label="Lots to keep open">' +
+      '<div class="goback-head">' + head + '</div>' + rows.map(r => r.html).join('') + '</div>';
+  }
+
+  // Where "Go back next" puts a visit: straight after the stop this person
+  // is on (so it is the next one they come to), else just before the next
+  // stop nobody has started; at the end when there is none. An `order`
+  // between its neighbours' -- one write, nothing renumbered -- a little off
+  // the middle, so two phones doing it at the same moment do not tie.
+  function nextSlot(list) {
+    const me = myUid();
+    const onSite = s => s.arrivedAt && !s.departedAt && !s.skipped;
+    const mine = list.filter(s => onSite(s) && me && s.arrivedBy === me)
+      .sort((a, b) => String(b.arrivedAt).localeCompare(String(a.arrivedAt)))[0];
+    const i = mine ? list.indexOf(mine) : list.findIndex(isWaiting) - 1;
+    if (!mine && i === -2) return maxOrder(list) + 1;                 // nothing left to do: at the end
+    if (i < 0) return num(list[0].order, 0) - 1 + Math.random() * 0.1;  // before the first
+    const lo = num(list[i].order, 0);
+    if (!list[i + 1]) return lo + 1;
+    const hi = num(list[i + 1].order, lo + 2);
+    return lo + (hi - lo) * (0.4 + Math.random() * 0.2);
+  }
+
+  // Another visit to an account: `where` 'next' or 'end'. One already on
+  // the list and not started is pointed to instead. When its latest visit
+  // was skipped and never arrived at (under trigger, blocked, not needed),
+  // that visit is put back on rather than a new pass made -- so its bill
+  // never reads "pass 2" for a first visit.
+  function addVisit(accountId, where) {
+    if (!storm || !accountId) return;
+    const a = ((window.YDSnow && YDSnow.accounts()) || {})[accountId] || {};
+    const name = a.name || accountId;
+    const list = sortedStops();
+    const already = list.find(s => s.accountId === accountId && isWaiting(s));
+    if (already) {
+      showToast(name + ' is on the list already — stop ' + (list.indexOf(already) + 1));
+      focusStop(already.id);
+      return;
+    }
+    const order = where === 'next' ? nextSlot(list) : maxOrder(list) + 1;
+    const stormId = storm.id;
+    const by = { addedBy: myUid() || null, addedByName: myShortName() || null, addedAt: new Date().toISOString() };
+    const latest = latestOf(accountId);
+    let id, undo;
+    if (latest && latest.skipped && !latest.arrivedAt) {
+      // Put back on, as it was skipped -- Undo skips it again as it was.
+      id = latest.id;
+      const was = { skipped: true, skipReason: latest.skipReason || null, skippedAt: latest.skippedAt || null, order: num(latest.order, 0) };
+      writeStop(id, Object.assign({ skipped: false, skipReason: null, skippedAt: null, order: order }, by));
+      undo = () => { const x = stops[id]; if (x && isWaiting(x)) writeStop(id, was); };
+    } else {
+      // The next pass is one past the HIGHEST this customer has (a pass-1
+      // card tapped after "Run the route again" made pass 2 must not write
+      // over pass 2), and never an id already taken.
+      let pass = 1;
+      list.forEach(x => { if (x.accountId === accountId) pass = Math.max(pass, num(x.pass, 1)); });
+      pass += 1;
+      while (stops[accountId + '-p' + pass]) pass += 1;
+      id = accountId + '-p' + pass;
+      // Only what a new stop needs: the write merges, and blank figures
+      // would wipe a pass another phone made under the same id meanwhile.
+      const rec = Object.assign({ accountId: accountId, order: order, pass: pass }, by);
+      stops[id] = Object.assign({ id: id }, rec);
+      render();
+      writeSoon(window.YDDb.put('storms/' + stormId + '/stops', id, rec), 'another visit');
+      undo = () => dropNew(id);
+    }
+    const placeNo = sortedStops().findIndex(s => s.id === id) + 1;
+    undoOr(name + (where === 'next' ? ' is the next stop (stop ' + placeNo + ')' : ' added at the end'), undo);
+    // Clocked out when every stop was done: clocked back in -- once the
+    // Undo is past, so a visit taken straight back leaves nobody on a clock.
+    setTimeout(() => {
+      if (storm && storm.id === stormId && stops[id] && isWaiting(stops[id])) clockBackIn();
+    }, UNDO_MS + 500);
+  }
+  window.goBack = function (accountId, where) { addVisit(accountId, where === 'next' ? 'next' : 'end'); };
+
+  // The Undo of a visit just made: gone again. Only a later pass nobody has
+  // touched (the rules hold the crew to that too).
+  function dropNew(id) {
+    const s = stops[id];
+    if (!storm || !s || !isWaiting(s) || num(s.pass, 1) < 2) return;
+    delete stops[id];
+    render();
+    writeSoon(window.YDDb.remove('storms/' + storm.id + '/stops', id), 'visit taken back');
+  }
+
+  // A visit put in (a later pass, or a skip put back) that isn't needed after
+  // all, taken off before anyone arrives: skipped as Not needed. A skip, not
+  // a delete: the storm's clock ends at the moment it was taken off (a skip
+  // counts to its time -- doneAtMs, autoclock.py), so whoever was clocked
+  // back in for it is clocked out; and a phone with no signal that worked it
+  // meanwhile still has its visit (closeStorm says so: skipped and departed).
+  window.notNeeded = function (id) {
+    const s = stops[id];
+    if (!storm || !s || !isWaiting(s) || !(num(s.pass, 1) > 1 || s.addedAt)) return;
+    holdDone();
+    writeStop(id, { skipped: true, skipReason: NOT_NEEDED, skippedAt: new Date().toISOString() });
+    undoOr(nameOf(s) + ' taken off — not needed', () => {
+      const x = stops[id];
+      if (!x || !x.skipped || x.skipReason !== NOT_NEEDED || x.arrivedAt) return;
+      writeStop(id, { skipped: false, skipReason: null, skippedAt: null });
+    });
+  };
+  // The visits put in that nobody has started (later passes, skips put back).
+  const extrasWaiting = () => sortedStops().filter(s => isWaiting(s) && (num(s.pass, 1) > 1 || s.addedAt));
+  // The snow stopped with a round still on the list: all of them off at once.
+  window.snowStopped = async function () {
+    const list = extrasWaiting();
+    if (!storm || !list.length) return;
+    if (!(await ydConfirm('The ' + list.length + ' visit' + (list.length === 1 ? '' : 's') + ' put in that nobody has started come off the list. ' +
+        'The route’s own stops stay.', { title: 'Snow stopped?', ok: 'Take them off' }))) return;
+    if (!storm) return;
+    const at = new Date().toISOString();
+    const now = extrasWaiting();
+    holdDone();
+    const ids = now.map(s => s.id);
+    now.forEach(s => Object.assign(stops[s.id], { skipped: true, skipReason: SNOW_STOPPED, skippedAt: at }));
+    render();
+    writeSoon(window.YDDb.putMany(ids.map(id => ['storms/' + storm.id + '/stops', id, { skipped: true, skipReason: SNOW_STOPPED, skippedAt: at }])), 'snow stopped');
+    undoOr(ids.length + ' visit' + (ids.length === 1 ? '' : 's') + ' taken off — snow stopped', () => {
+      if (!storm) return;
+      const back = ids.filter(id => stops[id] && stops[id].skipped && stops[id].skipReason === SNOW_STOPPED && !stops[id].arrivedAt);
+      back.forEach(id => Object.assign(stops[id], { skipped: false, skipReason: null, skippedAt: null }));
+      render();
+      writeSoon(window.YDDb.putMany(back.map(id => ['storms/' + storm.id + '/stops', id, { skipped: false, skipReason: null, skippedAt: null }])), 'snow stopped undone');
+    });
+  };
+
+  // This person's LATEST ended shift was this storm's, ended because every
+  // stop was done (on this phone, endedFor 'stormDone', or by the server,
+  // autoReason 'storm'), and they are on no clock now. A storm shift that
+  // ended hours ago, followed by a day's work since, does not count.
+  function clockedOutByStorm() {
+    if (!storm || !window.YDClock || !YDClock.entries) return false;
+    const me = myUid();
+    if (!me) return false;
+    const mine = Object.values(YDClock.entries() || {}).filter(e => e.uid === me);
+    if (mine.some(e => !e.endedAt)) return false;
+    const endOf = e => (typeof e.endedMs === 'number' ? e.endedMs : Date.parse(e.endedAt)) || 0;
+    const last = mine.filter(e => e.status !== 'rejected').sort((a, b) => endOf(b) - endOf(a))[0];
+    return !!(last && last.kind === 'storm' && last.targetId === storm.id &&
+      (last.endedFor === 'stormDone' || last.autoReason === 'storm'));
+  }
+  // Back on the storm's clock, for whoever put the route going again.
+  function clockBackIn() {
+    if (!clockedOutByStorm() || typeof window.clockInTo !== 'function') return;
+    if (!sortedStops().some(isWaiting)) return;
+    window.clockInTo('storm', storm.id);
+  }
+  // Everyone else clocked out by the end of the route sees, at the top,
+  // that it is going again, with the one tap to get back on its clock.
+  function clockBackHtml(list) {
+    if (!list.some(isWaiting) || typeof window.clockInTo !== 'function' || !clockedOutByStorm()) return '';
+    return '<div class="storm-clockback"><span>The route is going again — you were clocked out when every stop was done.</span>' +
+      '<button type="button" class="btn btn-filled" onclick="stormClockBack()">⏱ Clock back in to the storm</button></div>';
+  }
+  window.stormClockBack = function () {
+    if (!storm || typeof window.clockInTo !== 'function') return;
+    window.clockInTo('storm', storm.id);
+    render();
+  };
+
+  // Every stop done: the next round, for whoever is working the storm.
+  function allDoneHtml(list) {
+    const p = roundPlan();
+    const n = p.add.length + p.back.length;
+    return '<div class="storm-alldone">' +
+      '<div class="storm-alldone-say">✓ Every stop is done.' + (n ? ' Still snowing? Run the route again.' : '') + '</div>' +
+      (n ? '<button type="button" class="btn btn-accent storm-end-btn" onclick="anotherRound()">Run the route again — ' + n + ' stop' + (n === 1 ? '' : 's') + '</button>' : '') +
+      '<div class="hint">' + clockOutWords() + '</div>' +
+    '</div>';
+  }
+  // What happens to the clock now every stop is done (checkDone).
+  function clockOutWords() {
+    const at = doneAtMs();
+    if (at && Date.now() < at + STORM_GRACE_MS) {
+      return 'If nobody runs it again, everyone’s clocked out at ' + clockTime(new Date(at + STORM_GRACE_MS).toISOString()) + ', paid to the last stop.';
+    }
+    return 'Everyone was clocked out at the last stop. Run it again and you’re clocked back in.';
   }
 
   // Another phone's change while a box here is being typed in: the list is
@@ -569,7 +881,7 @@
   // stop's ▲, the last one's ▼) is not there -- its place kept, so the other
   // lines up -- and one that would swap with a started stop is greyed, and
   // says why when it is tapped (moveStop), rather than nothing.
-  function reorderRow(s, before, after) {
+  function reorderRow(s, before, after, place) {
     const a = accountFor(s), sid = safeId(s.id);
     const state = s.skipped ? 'skipped' : s.departedAt ? 'done' : s.arrivedAt ? 'onsite' : 'todo';
     const name = a.name || s.accountId;
@@ -583,7 +895,7 @@
         (movesFree(next) ? '' : ' class="stop-move-held" aria-disabled="true" title="' + esc(heldWords(next)) + '"') +
         '>' + sign + '</button>';
     return '<div class="stop ' + state + ' stop-ro" id="stop-' + sid + '">' +
-      '<span class="stop-num">' + (num(s.order, 0) + 1) + '</span>' +
+      '<span class="stop-num">' + place + '</span>' +
       '<span class="stop-ro-main"><span class="stop-ro-name">' + esc(name) +
           (pass > 1 ? ' <small>pass ' + pass + '</small>' : '') + '</span>' +
         (sub ? '<span class="stop-ro-sub">' + esc(sub) + '</span>' : '') + '</span>' +
@@ -608,7 +920,7 @@
     render();
   };
 
-  function renderStop(s, nextId) {
+  function renderStop(s, nextId, place) {
     const a = accountFor(s);
     const sid = safeId(s.id);
     const state = s.skipped ? 'skipped' : s.departedAt ? 'done' : s.arrivedAt ? 'onsite' : 'todo';
@@ -616,7 +928,9 @@
     const mins = minutesBetween(s.arrivedAt, s.departedAt);
     const miles = num(s.driveMiles, null);
     const pass = num(s.pass, 1);
-    const num1 = '<span class="stop-num">' + (num(s.order, 0) + 1) + '</span>';
+    // "pass 1" too once the account has a second visit, so the two read apart.
+    const passTag = pass > 1 || Object.values(stops).some(x => x.accountId === s.accountId && x.id !== s.id);
+    const num1 = '<span class="stop-num">' + place + '</span>';
     // Every stop carries id "stop-<stop id>", folded or not, so other
     // screens (Home) can point at one.
     const elId = 'stop-' + sid;
@@ -627,7 +941,7 @@
         '<button type="button" class="stop-row" onclick="stopOpen(\'' + sid + '\')" aria-expanded="false">' +
           num1 +
           '<span class="stop-row-main"><span class="stop-row-name">' + esc(a.name || s.accountId) +
-            (pass > 1 ? ' <small>pass ' + pass + '</small>' : '') + '</span>' +
+            (passTag ? ' <small>pass ' + pass + '</small>' : '') + '</span>' +
             '<span class="stop-row-figs">' + esc(rowFigures(s)) + '</span></span>' +
           '<span class="stop-chev" aria-hidden="true">›</span>' +
         '</button></div>';
@@ -639,7 +953,10 @@
     } else if (!s.arrivedAt) {
       actions = skipping === s.id ? skipChoices(sid)
         : '<button class="btn-stop arrive" onclick="arriveStop(\'' + sid + '\')">Arrive</button>' +
-          '<button class="btn btn-sm stop-skip" onclick="skipStop(\'' + sid + '\')">Skip</button>';
+          '<button class="btn btn-sm stop-skip" onclick="skipStop(\'' + sid + '\')">Skip</button>' +
+          // A visit put in after the first (Go back, Run the route again)
+          // that isn't needed after all comes off the list (notNeeded).
+          (pass > 1 || s.addedAt ? '<div class="stop-undo-row"><button class="btn btn-sm stop-not-here" onclick="notNeeded(\'' + sid + '\')">Not needed — take it off</button></div>' : '');
     } else if (!s.departedAt) {
       // Numbers are captured here, on the card, at the moment they are known --
       // steppers for gloved hands, and the field itself accepts typing for
@@ -662,13 +979,21 @@
         '<button class="btn btn-filled btn-sm" onclick="saveFix(\'' + sid + '\')">Save</button>' +
         '<button class="btn btn-sm" onclick="cancelFix()">Cancel</button>';
     } else {
-      actions = '<button class="btn btn-sm" onclick="secondPass(\'' + sid + '\')">Another pass here</button>' +
+      // Going back here: as the very next stop, or at the end. One already
+      // on the list is pointed to instead.
+      const waiting = Object.values(stops).find(x => x.accountId === s.accountId && isWaiting(x));
+      actions = (waiting
+        ? '<button class="btn btn-sm" onclick="YDStorm.focusStop(\'' + safeId(waiting.id) + '\')">↩ Going back — stop ' +
+            (sortedStops().indexOf(waiting) + 1) + '</button>'
+        : '<button class="btn btn-sm" onclick="goBack(\'' + safeId(s.accountId) + '\',\'next\')">↩ Go back here next</button>' +
+          '<button class="btn btn-sm" onclick="goBack(\'' + safeId(s.accountId) + '\',\'end\')">Another visit at the end</button>') +
         '<button class="btn btn-sm" onclick="fixStop(\'' + sid + '\')">✏️ Fix the numbers</button>';
     }
 
     const headInner = num1 +
       '<span class="stop-name">' + esc(a.name || s.accountId) + '</span>' +
-      (pass > 1 ? '<span class="snow-tag trigger">pass ' + pass + '</span>' : '') +
+      (passTag ? '<span class="snow-tag trigger">pass ' + pass + '</span>' : '') +
+      (keepsOpen(a) ? '<span class="snow-tag keepopen">↩ keep open</span>' : '') +
       (a.serviceWindow === 'morning' ? '<span class="snow-tag hold">by morning</span>' : '') +
       (window.YDSnow && YDSnow.saltTag ? YDSnow.saltTag(a, false) : (a.saltApplies ? '<span class="snow-tag salt">salt</span>' : ''));
     // A finished stop opened from its line folds back from its heading.
@@ -689,6 +1014,10 @@
       head +
       (addr ? '<div class="stop-addr">' + esc(addr) + '</div>' : '') +
       (dirUrl ? '<a class="stop-dir" href="' + esc(dirUrl) + '" target="_blank" rel="noopener">🧭 Directions</a>' : '') +
+      // Who put a going back in, and when -- a second truck sees why its
+      // next stop changed.
+      (isWaiting(s) && s.addedAt ? '<div class="stop-times">↩ Put in' + (s.addedByName ? ' by ' + esc(s.addedByName) : '') +
+        ' at ' + clockTime(s.addedAt) + '</div>' : '') +
       (a.areaNotes ? '<div class="stop-notes">' + esc(a.areaNotes) + '</div>' : '') +
       // Its bird's-eye map, with what to watch for in words (snowmap.js).
       (window.YDSnowMap && a.siteMap ? YDSnowMap.cardLine(s.accountId, a) : '') +
@@ -998,40 +1327,64 @@
   // times, each one billed at the account's rate. So running the whole route
   // again is a first-class action, not a per-stop afterthought.
   window.anotherRound = async function () {
-    if (!ydCan('snow', 'change')) return;
-    const first = Object.values(stops).filter(s => s.departedAt && !s.skipped).length;
-    if (!first) { showToast('Nothing to run again yet'); return; }
-    // Every property is done, so the crew's storm shifts have ended at the
-    // last departure: said, so the next pass is worked on the clock.
-    if (!(await ydConfirm('This adds another billed visit for each of the ' + first + ' stops done so far.\n\n' +
-        'Everyone was clocked out at the last stop — each of the crew clocks in to the storm again for this pass.',
+    if (!storm) return;
+    const plan = roundPlan();
+    if (!plan.add.length && !plan.back.length) {
+      showToast(Object.values(stops).some(s => s.departedAt && !s.skipped) ? 'That pass has already been added' : 'Nothing to run again yet');
+      return;
+    }
+    // For whoever is working the storm, crew too (Jonah, 30 Nov 2026: "some
+    // storms will be big enough where we hit houses multiple times. i want
+    // the guys to easily be able to do that within 1 storm"). Asked first:
+    // it puts a whole route's worth of stops on the list.
+    const n = plan.add.length + plan.back.length;
+    if (!(await ydConfirm(n + ' more stop' + (n === 1 ? '' : 's') + ' at the end of the list, in route order: another visit at each property worked' +
+        (plan.back.length ? ', and the ' + plan.back.length + ' skipped (too little snow, blocked, not needed) put back on' : '') + '.\n\n' +
+        (clockedOutByStorm() ? 'You’re clocked back in to the storm. ' : '') +
+        'Anyone clocked out when every stop was done gets a button at the top to clock back in.',
         { title: 'Run the route again?', ok: 'Run it again' }))) return;
     if (!storm) return;
-
-    // Worked out now, not before the question: another device may have
+    // Worked out again now, not before the question: another phone may have
     // started the next pass while it was open, and its stops are kept.
-    const list = Object.values(stops).sort((a, b) => a.order - b.order);
-    const worked = list.filter(s => s.departedAt && !s.skipped);
-    const seen = {};
-    list.forEach(s => { seen[s.accountId] = Math.max(seen[s.accountId] || 0, s.pass || 1); });
-
-    let order = list.length;
-    const writes = [];
-    worked.forEach(s => {
-      if ((s.pass || 1) !== seen[s.accountId]) return;     // only the latest pass spawns the next
-      const next = seen[s.accountId] + 1;
-      const id = s.accountId + '-p' + next;
-      if (stops[id]) return;
-      // Only what a new stop needs. Blank figures in the write (it merges)
-      // wiped a pass another phone had already started or finished.
-      writes.push(['storms/' + storm.id + '/stops', id, {
-        accountId: s.accountId, order: order++, pass: next, driveMiles: num(s.driveMiles, null),
-      }]);
-    });
+    const again = roundPlan();
+    const writes = again.add.concat(again.back).map(w => ['storms/' + storm.id + '/stops', w.id, w.rec]);
     if (!writes.length) { showToast('That pass has already been added'); return; }
+    writes.forEach(w => { stops[w[1]] = Object.assign({ id: w[1] }, stops[w[1]] || {}, w[2]); });
+    render();
     writeSoon(window.YDDb.putMany(writes), 'extra round');
-    showToast('Route added again — ' + writes.length + ' more stops');
+    clockBackIn();
+    showToast('Route added again — ' + writes.length + ' more stop' + (writes.length === 1 ? '' : 's'));
   };
+  // The next round: for each account whose latest visit was worked, a visit
+  // one pass past its highest (`add`); one whose latest visit was skipped
+  // for a reason that comes back (comesBack: under its trigger -- a 2"
+  // account early in a storm that went on to 8" -- blocked, not needed) put
+  // back on the list at the end as it was (`back`: its own pass, so its bill
+  // still reads right). Route order, starting past the last stop.
+  function roundPlan() {
+    const list = sortedStops();
+    const top = {};
+    list.forEach(s => { top[s.accountId] = Math.max(top[s.accountId] || 0, num(s.pass, 1)); });
+    let order = maxOrder(list) + 1;
+    const add = [], back = [], seen = {};
+    const me = myUid(), who = myShortName(), at = new Date().toISOString();
+    list.forEach(s => {
+      if (seen[s.accountId] || num(s.pass, 1) !== top[s.accountId]) return;     // only the latest pass
+      seen[s.accountId] = true;
+      if (s.departedAt && !s.skipped) {
+        const pass = top[s.accountId] + 1;
+        const id = s.accountId + '-p' + pass;
+        if (stops[id]) return;
+        // Only what a new stop needs. Blank figures in the write (it merges)
+        // wiped a pass another phone had already started or finished.
+        add.push({ id: id, rec: { accountId: s.accountId, order: order++, pass: pass, driveMiles: num(s.driveMiles, null) } });
+      } else if (comesBack(s)) {
+        back.push({ id: s.id, rec: { skipped: false, skipReason: null, skippedAt: null, order: order++,
+                                     addedBy: me || null, addedByName: who || null, addedAt: at } });
+      }
+    });
+    return { add: add, back: back };
+  }
 
   // An account that is not on tonight's route -- left off by the expected
   // depth (it snowed more than said), on hold when the storm began, or
@@ -1054,45 +1407,12 @@
     const id = left.find(x => x === pick.id);
     if (!id) return;
     if (stops[id]) { showToast('That one is on the route now'); return; }
-    const order = Object.values(stops).reduce((m, s) => Math.max(m, num(s.order, 0)), -1) + 1;
+    const order = maxOrder(sortedStops()) + 1;
     const rec = { accountId: id, order: order, pass: 1, driveMiles: null };
     stops[id] = Object.assign({ id: id }, rec);
     render();
     writeSoon(window.YDDb.put('storms/' + storm.id + '/stops', id, rec), 'added stop');
     showToast((accounts[id].name || 'That account') + ' added at the end of the route');
-  };
-
-  // A single stop can also be run again on its own.
-  window.secondPass = async function (id) {
-    const s = stops[id];
-    if (!s) return;
-    // Every pass is billed, so a stray tap here would charge the customer
-    // for a visit nobody made.
-    if (!(await ydConfirm('It goes at the end of the list.', { title: 'Add another billed visit to ' + nameOf(s) + '?', ok: 'Add a visit' }))) return;
-    if (!storm || !stops[id]) return;
-    // The next pass for this customer is one past the HIGHEST pass they have,
-    // not one past the card that was tapped. Tapping it on a pass-1 card after
-    // "Run the route again" had already made pass 2 used to write a blank
-    // visit over that pass 2 -- erasing a finished, billable visit.
-    let pass = 1;
-    Object.values(stops).forEach(x => {
-      if (x.accountId === s.accountId) pass = Math.max(pass, x.pass || 1);
-    });
-    pass += 1;
-    while (stops[s.accountId + '-p' + pass]) pass += 1;
-    const newId = s.accountId + '-p' + pass;
-    // Only what a new stop needs: the write merges, and blank figures would
-    // wipe a pass another phone made under the same id meanwhile.
-    const rec = {
-      accountId: s.accountId,
-      order: Object.keys(stops).length,
-      pass: pass,
-      driveMiles: null,
-    };
-    stops[newId] = Object.assign({ id: newId }, rec);
-    render();
-    writeSoon(window.YDDb.put('storms/' + storm.id + '/stops', newId, rec), 'second pass');
-    showToast('Second pass added for ' + (accountFor(s).name || ''));
   };
 
   // Position is recorded where the browser allows it, and simply skipped where
@@ -1488,13 +1808,17 @@
   // seconds; the shift is not ended under it until that has passed (an
   // undone last Depart used to leave the person clocked out mid-storm).
   function holdDone() { holdDoneUntil = Date.now() + UNDO_MS + 1000; }
+  // And not until STORM_GRACE_MS after the last stop, as the server waits:
+  // a crew running the route again, or going back to a lot, inside it is
+  // never clocked out at all. The shift still ends at the last stop's time.
   function checkDone(stormId) {
     clearTimeout(doneTimer); doneTimer = null;
     if (!fromServer || !storm || storm.id !== stormId) return;
-    const wait = holdDoneUntil - Date.now();
-    if (wait > 0) { doneTimer = setTimeout(() => checkDone(stormId), wait); return; }
     const at = doneAtMs();
-    if (at && window.YDClock && YDClock.stormDone) YDClock.stormDone(stormId, at);
+    if (!at) return;
+    const wait = Math.max(holdDoneUntil, at + STORM_GRACE_MS) - Date.now();
+    if (wait > 0) { doneTimer = setTimeout(() => checkDone(stormId), wait); return; }
+    if (window.YDClock && YDClock.stormDone) YDClock.stormDone(stormId, at);
   }
   // When the storm's work was done: every property departed or skipped (at
   // least one departed) -> the last departure, else null. The same as the
@@ -1716,6 +2040,9 @@
   };
   // A request decided (or arriving back) redraws the list.
   document.addEventListener('yd-requests', () => renderLast());
+  // Clocked in or out (this phone, or the server ending the storm's shifts):
+  // the "Clock back in" line and what the end of the route says follow it.
+  document.addEventListener('yd-clock-changed', () => { if (storm) renderSoon(); });
 
   // Another screen pointing at a stop (Home): the Snow tab opened on it,
   // a finished one opened from its line.
