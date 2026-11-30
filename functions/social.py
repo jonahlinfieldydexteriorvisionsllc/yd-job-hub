@@ -152,11 +152,27 @@ GRAPH = "https://graph.facebook.com/v26.0"
 FB_DIALOG = "https://www.facebook.com/v26.0/dialog/oauth"
 # business_management: a Page owned by a business portfolio (his is) hands its
 # key to an app only with it -- without it Facebook lists no Page at all.
-# instagram_*: posting to the Instagram account linked to the Page. ads_*: Meta
-# asks for them too when someone's role on that Page comes through a business
-# portfolio, which his does; Job Hub never touches an ad.
+# instagram_*: posting to the Instagram account linked to the Page;
+# instagram_manage_engagement: the business account liking its own new posts
+# (like_new). ads_*: Meta asks for them too when someone's role on that Page
+# comes through a business portfolio, which his does; Job Hub never touches an ad.
 FB_SCOPES = ("pages_show_list,pages_read_engagement,pages_manage_posts,business_management,"
-             "instagram_basic,instagram_content_publish,ads_management,ads_read")
+             "instagram_basic,instagram_content_publish,instagram_manage_engagement,ads_management,ads_read")
+
+# Jonah (30 Nov 2026): "whenever a instagram post goes up the business account
+# automatically likes the post". Meta's like call (April 2026: POST
+# /{ig-user}/likes with media_id, permission instagram_manage_engagement,
+# Instagram API with Facebook Login only; Stories can't be liked).
+LIKE_EVERY_MIN = 15                       # how often the account's newest posts are looked at
+LIKE_LOOK_DAYS = 3                        # a post older than this is never liked (old news)
+LIKE_AGAIN_H = 6                          # refused (no permission): asked again after this, or at once on a new hookup
+LIKE_KEEP_DAYS = 30                       # how long a liked post's id is remembered
+LIKE_LIST = 10                            # newest posts looked at each time
+LIKE_AGAIN_OTHER_H = 1                    # Facebook trouble / posts refused: looked at again after this
+LIKE_WAIT_S = 15                          # each call waits this long at most (the hook-up page waits on it)
+LIKE_PERMISSION = "instagram_manage_engagement"
+NO_LIKE_PERMISSION = ("Facebook hasn't allowed Job Hub to like posts yet: tap Hook up again under Facebook and "
+                      "allow everything it asks")
 
 # Instagram takes only a JPEG, between 4:5 upright and 1.91:1 wide.
 IG_TALLEST, IG_WIDEST = 0.8, 1.91
@@ -1168,6 +1184,10 @@ def publish(db, pid, people=None, now=None, by_hand=False):
         return _failed(db, people, d, str(e), by_hand)
     ref.set(dict(done, status="posted", postedAt=now.isoformat(), error=None, updatedAt=_stamp()), merge=True)
     print("social: posted", pid, done.get("link"))
+    if place == "instagram" and done.get("postId"):
+        # The business account likes it straight away (like_new never raises:
+        # the post is up whatever the like does).
+        like_new(db, now, just=done["postId"])
     return [{"posted": pid, "link": done.get("link")}]
 
 
@@ -1467,7 +1487,220 @@ def ig_find(db=None):
     _set(db, {"instagram": {"ok": True, "id": got["id"], "username": got.get("username") or "", "error": None,
                             "checkedAt": _now().isoformat()}})
     _refresh_not_connected(db, "instagram")
-    return {"ok": True, "username": got.get("username") or ""}
+    # A new hookup may be the one that allows liking: the posts waiting for
+    # their like get it now, not in 15 minutes.
+    likes = like_new(db, force=True)
+    return {"ok": True, "username": got.get("username") or "", "likes": likes}
+
+
+# ---------------------------------------------------------------- Instagram likes
+
+
+def _like_tokens(fb):
+    """The keys that may like as the business: the Page's (what posts go up
+    with), then his own long-lived one (Meta's reference names a user token
+    for liking). The first that works is used first next time."""
+    return [(name, fb.get(f)) for name, f in (("page", "pageToken"), ("user", "userToken")) if fb.get(f)]
+
+
+def _like_key(tokens):
+    """Which hookup an answer came from: a new hookup asks again at once."""
+    import hashlib
+    return hashlib.sha1("|".join(t for _, t in tokens).encode()).hexdigest()[:12]
+
+
+def _like_one(ig, token, media_id):
+    """Like one post (a post already liked is fine: Meta says it does
+    nothing). Raises what _fb_error reads in Facebook's answer."""
+    try:
+        r = requests.post("%s/%s/likes" % (GRAPH, ig), data={"media_id": media_id, "access_token": token},
+                          timeout=LIKE_WAIT_S)
+    except requests.RequestException as e:
+        raise Retry("Instagram could not be reached (%s)" % e)
+    if r.status_code >= 300:
+        raise _fb_error(r, "Instagram")
+    try:
+        said = (r.json() or {}).get("success")
+    except ValueError:
+        said = None
+    if said is False:
+        raise RuntimeError("Instagram said the like didn't go through")
+
+
+def _like_day(v):
+    """The day kept beside a post's id ('2026-11-30', or 'gave up 2026-11-30')."""
+    m = re.search(r"(\d{4}-\d{2}-\d{2})$", str(v or ""))
+    return m.group(1) if m else ""
+
+
+def like_new(db=None, now=None, just=None, force=False):
+    """The business account likes each new Instagram post, once: the one Job
+    Hub just put up (`just`, its id) straight away, and every LIKE_EVERY_MIN
+    minutes the account's newest posts, so one he put up himself in the
+    Instagram app is liked too. Only posts made since this began
+    (igLikes.from: older ones were never asked for) and in the last
+    LIKE_LOOK_DAYS. settings/social.igLike false = off (Posts -> Hook up).
+    Kept in settings/social.igLikes {from, liked {mediaId: day}, failed
+    {mediaId: tries}, lookedAt, lastAt, error, errorKind permission|other,
+    errorAt, errorKey, via page|user}. Never raises: nothing else (a post
+    going up, the five-minute run) ever fails over a like."""
+    try:
+        return _like_new(db or _db(), now or _now(), just, force)
+    except Exception as e:              # noqa: BLE001 -- a like never stops anything else
+        print("social: instagram like failed:", e)
+        return {"error": str(e)[:300]}
+
+
+class ListFailed(Exception):
+    """The account's posts couldn't be read for want of a working hookup."""
+
+
+def _like_allowed(fb):
+    """Has Facebook given Job Hub the permission to like (asked of his own
+    key, which lists what he allowed)? True, False, or None (can't tell)."""
+    user = fb.get("userToken")
+    if not user:
+        return None
+    try:
+        r = requests.get("%s/me/permissions" % GRAPH, params={"access_token": user}, timeout=LIKE_WAIT_S)
+        if r.status_code >= 300:
+            return None
+        return any(p.get("permission") == LIKE_PERMISSION and p.get("status") == "granted"
+                   for p in (r.json() or {}).get("data") or [])
+    except (requests.RequestException, ValueError):
+        return None
+
+
+def _like_new(db, now, just, force):
+    cfg = settings(db)
+    if cfg.get("igLike") is False:
+        return {}
+    fb = _fb_doc(db)
+    ig, tokens = fb.get("igId"), _like_tokens(fb)
+    if not (ig and tokens):
+        return {}
+    state = cfg.get("igLikes") if isinstance(cfg.get("igLikes"), dict) else {}
+    key = _like_key(tokens)
+    ref = db.collection(SETTINGS[0]).document(SETTINGS[1])
+    if not state.get("from"):
+        state = dict(state, **{"from": now.isoformat()})
+        ref.set({"igLikes": {"from": state["from"]}}, merge=True)
+    patch = {}
+    if force:
+        # Hooked up (or checked) just now: what Facebook allowed is known for
+        # sure, so the Hook up tab says the truth even with nothing to like yet.
+        allowed = _like_allowed(fb)
+        if allowed is False:
+            ref.update({"igLikes.error": NO_LIKE_PERMISSION, "igLikes.errorKind": "permission",
+                        "igLikes.errorAt": now.isoformat(), "igLikes.errorKey": key})
+            return {"error": NO_LIKE_PERMISSION}
+        if state.get("errorKind") == "permission" and (allowed or state.get("errorKey") != key):
+            # Allowed now -- or a new hookup Facebook couldn't be asked about:
+            # the old hookup's no is not this one's (the next like tells).
+            patch.update({"igLikes.error": None, "igLikes.errorKind": None, "igLikes.errorAt": None})
+    # Refused for want of permission: the same no every 15 minutes is no use,
+    # so it is asked again after a while -- or at once when he hooks up again.
+    err_at = _parse(state.get("errorAt"))
+    if state.get("errorKind") == "permission" and state.get("errorKey") == key and err_at and \
+            not force and now - err_at < datetime.timedelta(hours=LIKE_AGAIN_H):
+        return {}
+    # Facebook's trouble, or posts it won't take: looked at again in an hour,
+    # not every 15 minutes -- but a post that just went up is still tried.
+    if state.get("errorKind") in ("other", "hookup") and state.get("errorKey") == key and err_at and \
+            not force and not just and now - err_at < datetime.timedelta(hours=LIKE_AGAIN_OTHER_H):
+        return {}
+    listing = not just
+    looked = _parse(state.get("lookedAt"))
+    if listing and not force and looked and now - looked < datetime.timedelta(minutes=LIKE_EVERY_MIN):
+        return {}
+    liked = dict(state.get("liked") or {})
+    failed = dict(state.get("failed") or {})
+    day = now.astimezone(dg.TZ).date().isoformat()
+    want, n, problem, kind = [], 0, None, None
+    try:
+        if just:
+            want = [str(just)]
+        else:
+            patch["igLikes.lookedAt"] = now.isoformat()
+            start = max(_parse(state["from"]) or now, now - datetime.timedelta(days=LIKE_LOOK_DAYS))
+            # The account's newest posts (feed and Reels: Stories aren't on this
+            # list, and can't be liked anyway).
+            r = requests.get("%s/%s/media" % (GRAPH, ig), timeout=LIKE_WAIT_S, params={
+                "fields": "id,timestamp", "limit": LIKE_LIST, "access_token": tokens[0][1]})
+            if r.status_code >= 300:
+                listed = _fb_error(r, "Instagram")
+                raise ListFailed(listed) if isinstance(listed, NotConnected) else listed
+            for p in (r.json() or {}).get("data") or []:
+                made = _parse(str(p.get("timestamp") or "").replace("+0000", "+00:00"))
+                if p.get("id") and made and made >= start:
+                    want.append(str(p["id"]))
+            # A post that has left the window is forgotten (its failures too).
+            failed = {k: v for k, v in failed.items() if k in want}
+        want = [m for m in dict.fromkeys(want) if m not in liked]
+        if state.get("via") == "user":
+            tokens.sort(key=lambda t: t[0] != "user")
+        refused = []                        # (post, error) when no key would like it
+        for mid in want:
+            errors, used = [], None
+            for name, token in tokens:
+                try:
+                    _like_one(ig, token, mid)
+                    used = name
+                    break
+                except (NotConnected, RuntimeError) as e:
+                    errors.append(e)        # this key may not be allowed; the other may be
+            if used:
+                liked[mid] = day
+                failed.pop(mid, None)
+                n += 1
+                patch["igLikes.via"] = used
+                tokens.sort(key=lambda t: t[0] != used)
+                continue
+            no = next((e for e in errors if isinstance(e, NotConnected)), None)
+            if no is not None:
+                # Not allowed with a key: every post would get the same no.
+                problem, kind = no, "permission"
+                break
+            refused.append((mid, errors[-1]))
+        if refused and kind != "permission":
+            problem, kind = refused[-1][1], "other"
+            # Only when the like works for other posts is it about these posts:
+            # tried three times, then left (a post Instagram won't let be
+            # liked). Every like refused alike is Facebook's trouble, and no
+            # post is ever given up over that.
+            if n:
+                for mid, _ in refused:
+                    failed[mid] = int(failed.get(mid) or 0) + 1
+                    if failed[mid] >= 3:
+                        liked[mid] = "gave up " + day
+                        failed.pop(mid, None)
+    except Retry as e:
+        # Their trouble or a limit: nothing to note against a post; the next
+        # look tries again.
+        problem, kind = e, "other"
+    except ListFailed as e:
+        problem, kind = e.args[0], "hookup"
+    except NotConnected as e:
+        problem, kind = e, "permission"
+    except requests.RequestException as e:
+        problem, kind = e, "other"
+    cut = (now.astimezone(dg.TZ).date() - datetime.timedelta(days=LIKE_KEEP_DAYS)).isoformat()
+    patch["igLikes.liked"] = {k: v for k, v in liked.items() if _like_day(v) >= cut}
+    patch["igLikes.failed"] = {k: v for k, v in failed.items() if k not in liked}
+    if n:
+        patch["igLikes.lastAt"] = now.isoformat()
+    if problem is not None:
+        patch.update({"igLikes.error": str(problem)[:300], "igLikes.errorKind": kind,
+                      "igLikes.errorAt": now.isoformat(), "igLikes.errorKey": key})
+    elif n or (listing and state.get("errorKind") in ("other", "hookup")):
+        # A like went through, or a clean look after Facebook's trouble:
+        # nothing is wrong now. (A permission no is cleared only by a like, or
+        # by Facebook saying it's allowed, above: a quiet look proves nothing.)
+        patch.update({"igLikes.error": None, "igLikes.errorKind": None, "igLikes.errorAt": None})
+    ref.update(patch)
+    if n:
+        print("social: liked %d Instagram post(s)" % n)
+    return {"liked": n, "error": str(problem)[:300]} if problem is not None else {"liked": n}
 
 
 BUSINESS_PAGE_NAME = "YD Exterior Visions"

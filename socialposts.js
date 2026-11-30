@@ -667,6 +667,29 @@
 
   // ---- hooking up
 
+  // The business account liking each new Instagram post of its own (Jonah,
+  // 30 Nov 2026; social.py like_new keeps settings/social.igLikes). On unless
+  // he switches it off (igLike false).
+  function likeHtml() {
+    const s = (cfg && cfg.igLikes) || {};
+    const on = !cfg || cfg.igLike !== false;
+    const btn = '<button class="link-btn" onclick="spIgLike(' + (on ? 'false' : 'true') + ')">' +
+      (on ? 'Stop liking them' : 'Like each new post') + '</button>';
+    if (!on) return '<p class="hint">❤️ New posts aren’t liked by the business account (you switched it off). ' + btn + '</p>';
+    if (s.errorKind === 'permission') {
+      return '<div class="sp-why">❤️ The business account can’t like its new posts yet: Facebook hasn’t allowed it. Tap ' +
+        '<b>Hook up again</b> under Facebook above and allow everything it asks.</div><p class="hint">' + btn + '</p>';
+    }
+    if (s.errorKind === 'hookup') {
+      return '<div class="sp-why">❤️ Job Hub couldn’t read the account’s posts to like them (' + esc(String(s.error || '').slice(0, 160)) +
+        '). Tap <b>Hook up again</b> under Facebook above.</div><p class="hint">' + btn + '</p>';
+    }
+    const last = s.lastAt ? ' Last one liked ' + esc(when(s.lastAt)) + '.' : '';
+    const trouble = s.error ? ' The last try didn’t go through (' + esc(String(s.error).slice(0, 160)) + '); it tries again by itself.' : '';
+    return '<p class="hint">❤️ The business account likes each new post as it goes up — yours from the Instagram app too, ' +
+      'within about 20 minutes.' + last + trouble + ' ' + btn + '</p>';
+  }
+
   function hookupHtml() {
     const fb = (hook && hook.facebook) || {};
     const g = (hook && hook.google) || cfg.google || {};
@@ -711,14 +734,16 @@
             'the business, never to your own Page. If Facebook doesn’t show the Pages, tap <b>Edit access</b> (or Edit ' +
             'previous settings) there.</p>');
     const igHtml = ig.ok
-      ? '<p>✓ Posting to <b>@' + esc(ig.username || '') + '</b>.</p><button class="btn btn-sm" onclick="spInstagram()">Check again</button>'
+      ? '<p>✓ Posting to <b>@' + esc(ig.username || '') + '</b>.</p>' + likeHtml() +
+        '<div class="field-actions"><button class="btn btn-sm" onclick="spInstagram()">Check again</button></div>'
       : (ig.error ? '<div class="sp-why">' + esc(ig.error) + '</div>' : '') +
         '<ol class="sp-steps">' +
           '<li>In the Instagram app, signed in as the business: make it a <b>Business</b> account (Settings → Account type and ' +
             'tools) and link it to the <b>YD Exterior Visions</b> Facebook Page.</li>' +
           '<li>At <a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener">developers.facebook.com</a>, ' +
             'in the YD Job Hub app: <b>Use cases → Customize</b> — add <b>instagram_basic</b>, <b>instagram_content_publish</b>, ' +
-            '<b>ads_management</b> and <b>ads_read</b>.</li>' +
+            '<b>instagram_manage_engagement</b> (so the business account can like its new posts), <b>ads_management</b> and ' +
+            '<b>ads_read</b>.</li>' +
           '<li>Under Facebook above, tap <b>Hook up again</b>. Tick the YD Exterior Visions Page and the Instagram account when ' +
             'Facebook asks.</li>' +
           '<li><button class="btn btn-sm btn-filled" onclick="spInstagram()">Check Instagram</button></li>' +
@@ -1071,6 +1096,10 @@
     await ask('/social/fb/disconnect', {}, 'Unhooking…');
     loadCfg();
     loadHook();
+  };
+  window.spIgLike = on => {
+    save({ igLike: !!on }, 'the like setting');
+    showToast(on ? '❤️ The business account will like each new post' : 'New posts won’t be liked');
   };
   window.spInstagram = async () => {
     const r = await ask('/social/instagram/check', {}, 'Checking Instagram…');

@@ -215,6 +215,10 @@ def run():
         # time has come goes up (social.py; planned after the summaries).
         # Last: a slow Facebook photo upload holds nothing else up.
         ("social posts", (), lambda: _social_posts(db, people, now)),
+        # The business Instagram likes each new post of its own: one he put up
+        # himself in the app too (social.like_new, every 15 minutes; a post
+        # Job Hub puts up is liked the moment it goes up).
+        ("instagram likes", (), lambda: _instagram_likes(db, now)),
         # The website read page by page and asked about on Google, once a day
         # after 7 am (searchwatch.py). Last again: it takes a minute or two.
         ("site check", (), lambda: _site_check(db, people, now)),
@@ -291,6 +295,12 @@ def _lien_clock(db, people, now):
 def _social_posts(db, people, now):
     import social
     return social.publish_due(db, people, now)
+
+
+def _instagram_likes(db, now):
+    import social
+    social.like_new(db, now)
+    return []
 
 
 def _diggers(db, people, now):
