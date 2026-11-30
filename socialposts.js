@@ -673,21 +673,25 @@
   function likeHtml() {
     const s = (cfg && cfg.igLikes) || {};
     const on = !cfg || cfg.igLike !== false;
-    const btn = '<button class="link-btn" onclick="spIgLike(' + (on ? 'false' : 'true') + ')">' +
-      (on ? 'Stop liking them' : 'Like each new post') + '</button>';
-    if (!on) return '<p class="hint">❤️ New posts aren’t liked by the business account (you switched it off). ' + btn + '</p>';
+    if (!on) return '<p class="hint">❤️ New posts aren’t liked by the business account (you switched it off).</p>';
     if (s.errorKind === 'permission') {
       return '<div class="sp-why">❤️ The business account can’t like its new posts yet: Facebook hasn’t allowed it. Tap ' +
-        '<b>Hook up again</b> under Facebook above and allow everything it asks.</div><p class="hint">' + btn + '</p>';
+        '<b>Hook up again</b> under Facebook above and allow everything it asks.</div>';
     }
     if (s.errorKind === 'hookup') {
       return '<div class="sp-why">❤️ Job Hub couldn’t read the account’s posts to like them (' + esc(String(s.error || '').slice(0, 160)) +
-        '). Tap <b>Hook up again</b> under Facebook above.</div><p class="hint">' + btn + '</p>';
+        '). Tap <b>Hook up again</b> under Facebook above.</div>';
     }
     const last = s.lastAt ? ' Last one liked ' + esc(when(s.lastAt)) + '.' : '';
     const trouble = s.error ? ' The last try didn’t go through (' + esc(String(s.error).slice(0, 160)) + '); it tries again by itself.' : '';
     return '<p class="hint">❤️ The business account likes each new post as it goes up — yours from the Instagram app too, ' +
-      'within about 20 minutes.' + last + trouble + ' ' + btn + '</p>';
+      'within about 20 minutes.' + last + trouble + '</p>';
+  }
+  // Its switch, a real button beside Check again (a link was too small to tap).
+  function likeBtn() {
+    const on = !cfg || cfg.igLike !== false;
+    return '<button class="btn btn-sm" onclick="spIgLike(' + (on ? 'false' : 'true') + ')">' +
+      (on ? 'Stop liking new posts' : '❤️ Like each new post') + '</button>';
   }
 
   function hookupHtml() {
@@ -735,7 +739,7 @@
             'previous settings) there.</p>');
     const igHtml = ig.ok
       ? '<p>✓ Posting to <b>@' + esc(ig.username || '') + '</b>.</p>' + likeHtml() +
-        '<div class="field-actions"><button class="btn btn-sm" onclick="spInstagram()">Check again</button></div>'
+        '<div class="field-actions"><button class="btn btn-sm" onclick="spInstagram()">Check again</button>' + likeBtn() + '</div>'
       : (ig.error ? '<div class="sp-why">' + esc(ig.error) + '</div>' : '') +
         '<ol class="sp-steps">' +
           '<li>In the Instagram app, signed in as the business: make it a <b>Business</b> account (Settings → Account type and ' +
