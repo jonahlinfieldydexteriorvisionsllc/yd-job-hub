@@ -29,7 +29,10 @@ The first read brings in every customer (active and inactive -- inactive ones
 are past customers) and is OFF until the owner switches it on
 (settings/customers.importOn): it writes some five hundred records, which is
 his call to make. Only the real company: the test company's made-up
-customers must never land in his list.
+customers must never land in his list. After it, a customer made in
+QuickBooks comes in at the next hourly look, and once a month every
+customer QuickBooks has is checked against the list and any missing one
+added (_new_check).
 
 SNOW QUOTES (Jonah, 15 Oct 2026: a call list of who was quoted for snow
 this season or last and did not take it, instead of a spreadsheet). The
@@ -62,6 +65,7 @@ PAGE = 1000                                           # QuickBooks' most rows to
 BATCH = 400                                           # Firestore writes to one batch (limit 500)
 OVERLAP = datetime.timedelta(minutes=2)               # two changes in the same second fall the same side
 WORK_EVERY = datetime.timedelta(hours=20)             # who has been worked for: once a day
+NEW_CHECK_EVERY = datetime.timedelta(days=30)         # every QuickBooks customer checked against the list: once a month
 WORK_LOOKBACK_DAYS = 2 * 365 + 31                     # a little past "Past" (two years, customers.js)
 WORK_ENTITIES = ("Invoice", "Estimate", "SalesReceipt")
 PUSH_MAX = 20                                         # Job Hub edits sent to QuickBooks in one sweep
@@ -209,10 +213,42 @@ def _write(db, writes):
         b.commit()
 
 
+def _new_check(db, work, now):
+    """Every customer in QuickBooks against the list; any not in it at all is
+    added. Returns (how many QuickBooks has, how many were added).
+
+    Jonah (30 Nov 2026): "a monthly client pull from quickbooks by checking
+    for any new clients on quickbooks then inputting them". The hourly look
+    in sync() already brings each new one in within the hour, by asking for
+    the customers changed since its last look; this monthly reading of them
+    all is the check that none was ever passed over (a look that stopped half
+    way, two saved in the same moment either side of its marker).
+
+    It only ADDS. A customer already on the list is left to the hourly look,
+    so nothing typed in Job Hub is ever written over from here. Customers are
+    never taken off the list in Job Hub (only leads are), so one that is
+    missing really never came in."""
+    rows = _all_pages("Customer", "Active IN (true, false) orderby Id")
+    # Ids only: no customer's details are read to find who is missing.
+    here = {r.id for r in db.collection(COLL).list_documents()}
+    writes = []
+    for c in rows:
+        cid = str(c.get("Id") or "")
+        if not cid or cid in here:
+            continue
+        p = _patch(None, from_qb(c), now)
+        if work.get(cid):
+            p["lastWorkAt"] = work[cid]
+        writes.append((cid, p))
+    _write(db, writes)
+    return len(rows), len(writes)
+
+
 def sync(force=False):
     """The hourly look (quickbooks._sweep, inside its held tokens). Returns
-    {read, written, work, pushed} or None when switched off / not the real
-    company."""
+    {read, written, work, pushed, added} or None when switched off / not the
+    real company. Once a month it also checks every QuickBooks customer
+    against the list (_new_check)."""
     if qb._env("QB_ENV", "sandbox") != "production":
         return None
     if _settings().get("importOn") is not True and not force:
@@ -227,7 +263,8 @@ def sync(force=False):
 
     # Inactive customers are asked for too: they are past customers, still
     # callable. A plain query only returns active ones.
-    if not state.get("fullAt"):
+    first = not state.get("fullAt")
+    if first:
         rows = _all_pages("Customer", "Active IN (true, false) orderby Id")
         haves = {s.id: (s.to_dict() or {}) for s in db.collection(COLL).stream()}
     else:
@@ -257,7 +294,26 @@ def sync(force=False):
     state = dict(state, cursor=cursor or qb._qb_time(started))
     if not state.get("fullAt"):
         state["fullAt"] = now
-    out = {"read": len(rows), "written": len(writes), "work": 0, "snow": 0, "pushed": 0}
+    out = {"read": len(rows), "written": len(writes), "work": 0, "snow": 0, "pushed": 0, "added": 0}
+
+    # Once a month, every customer in QuickBooks against the list: any not in
+    # it is added. The first read has just read them all, so it counts as one.
+    if first:
+        state["newCheckAt"] = now
+    else:
+        checked = qb._parse_time(state.get("newCheckAt"))
+        if force or not checked or started - checked > NEW_CHECK_EVERY:
+            try:
+                read, added = _new_check(db, work, now)
+                state.update(newCheckAt=now, newCheckRead=read, newCheckAdded=added)
+                out["added"] = added
+                if added:
+                    print("customers: the monthly check added %d customer(s) the hourly look had not" % added)
+            except qb.ReconnectNeeded:
+                raise
+            except Exception as err:                # noqa: BLE001
+                # Not marked done: the next hourly look tries it again.
+                print("customers: the monthly check did not run:", str(err)[:300])
 
     # Who has been worked for in the last two years (the "Past" line,
     # customers.js): the newest invoice, estimate or sales receipt of each.
