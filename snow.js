@@ -68,6 +68,23 @@
   // for as needed"). Only for a property that gets salt; his rule for the
   // rest stays salt every visit.
   const saltAsNeeded = a => !!(a && a.saltAsNeeded === true && ['regular', 'paw'].indexOf(saltKindOf(a)) !== -1);
+  // A hold (vacationHolds [{from, to}], local YYYY-MM-DD dates) skips the
+  // stop on those days only (storm.js onHold). The tag says which: "on hold"
+  // while one covers today, "off the route from Dec 8" before the next one
+  // starts (the stop is still plowed until then), nothing once they are all
+  // past. It used to say "on hold" for any hold, past or still to come.
+  function holdTag(a, now) {
+    const holds = Array.isArray(a && a.vacationHolds) ? a.vacationHolds.filter(h => h && h.from && h.to) : [];
+    if (!holds.length) return '';
+    const n = now || new Date();
+    const pad = x => String(x).padStart(2, '0');
+    const today = n.getFullYear() + '-' + pad(n.getMonth() + 1) + '-' + pad(n.getDate());
+    const words = d => { const p = String(d).split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
+    const on = holds.find(h => h.from <= today && today <= h.to);
+    if (on) return '<span class="snow-tag hold" title="Skipped on storms through ' + esc(words(on.to)) + '">on hold</span>';
+    const next = holds.filter(h => h.from > today).sort((x, y) => (x.from < y.from ? -1 : 1))[0];
+    return next ? '<span class="snow-tag hold" title="Still plowed until then">off the route from ' + esc(words(next.from)) + '</span>' : '';
+  }
   // The salt badge every screen shows for an account (the Snow tab, the
   // route, a storm's stops), so the crew never salt where it isn't wanted
   // or put rock salt where only paw salt may go (Jonah, 10 Nov 2026).
@@ -302,7 +319,6 @@
 
     wrap.innerHTML = (seesPrices ? totalsHtml() : '') + (window.YDSnowMap ? YDSnowMap.draftAllLine() : '') + ids.map(id => {
       const a = accounts[id];
-      const held = Array.isArray(a.vacationHolds) && a.vacationHolds.length;
       // The id lets search (search.js) land on exactly this card.
       return '<div class="snow-card' + (a.active === false ? ' inactive' : '') + '" id="sa-' + String(id).replace(/[^A-Za-z0-9_-]/g, '') + '">' +
         '<div class="snow-card-head">' +
@@ -314,7 +330,7 @@
           // Gone back to during a storm (storm.js Go back box).
           (a.reclear === true ? '<span class="snow-tag keepopen" title="Kept open during a storm: the crew goes back each time it reaches its trigger">↩ keep open</span>' : '') +
           (a.lat == null ? '<span class="snow-tag nolocation" title="Not found on the map yet, so it goes at the end of the route">no location</span>' : '') +
-          (held ? '<span class="snow-tag hold">on hold</span>' : '') +
+          holdTag(a) +
           // No map knows the address: place it by hand (pinplace.js).
           (ydCan('snow', 'change') && a.lat == null && window.YDPin ? '<button class="btn btn-sm snow-edit" onclick="snowPin(\'' + safeId(id) + '\')">📍 Place the pin</button>' : '') +
           // There was no way to change an account once it was added.
