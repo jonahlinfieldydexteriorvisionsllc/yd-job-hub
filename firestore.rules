@@ -201,7 +201,7 @@ service cloud.firestore {
         // without it said "Madison (yard not set)" and ignored that order.
         // Changing it stays with Snow access (below).
         || (docId == 'snow' && isStaff())
-        || (docId in ['invoicing', 'quickbooksMap', 'invoiceReminders'] && canSee('billing'))
+        || (docId in ['invoicing', 'quickbooksMap', 'invoiceReminders', 'snowBilling'] && canSee('billing'))
         // Which Supplies item his words mean (supplymatch.js): whoever sees Supplies.
         || (docId == 'supplyAliases' && canSee('supplies'))
         // The services typed in by hand and kept for reuse (app.js
@@ -232,7 +232,7 @@ service cloud.firestore {
             && request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys().hasOnly(['patterns', 'lines', 'updatedAt'])
             && request.resource.data.patterns is map)
         || (docId == 'snow' && canChange('snow'))
-        || (docId in ['invoicing', 'quickbooksMap', 'invoiceReminders'] && canChange('billing'))
+        || (docId in ['invoicing', 'quickbooksMap', 'invoiceReminders', 'snowBilling'] && canChange('billing'))
         || (docId == 'supplyAliases' && canChange('supplies')
             && request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys().hasOnly(['map', 'updatedAt']))
         || (docId == 'services' && (canChange('jobs') || canChange('contacts'))
@@ -295,6 +295,19 @@ service cloud.firestore {
         || (docId == 'links' && canChange('snow') && (canSee('snowPrices') || canSee('billing'))
             && request.resource.data.keys().hasOnly(['links', 'updatedAt', 'updatedBy'])
             && request.resource.data.links is map && request.resource.data.links.size() <= 500);
+    }
+
+    // Snow bills (snowbills.js; Jonah, 30 Nov 2026: bills every two weeks,
+    // due when sent). One record per bill: the customer, the visits it took
+    // (storm + stop), and what QuickBooks said -- or a visit left off, or a
+    // customer billed on their own website. Billing's, like the storms'
+    // money: whoever sees billing reads them, whoever changes it writes.
+    // The id says which kind (sb_ a QuickBooks bill, ss_ their own website,
+    // so_ a visit left off, sa_ a customer's record of which bill holds each
+    // visit) and goes into buttons on the screen.
+    match /snowBills/{billId} {
+      allow read:  if canSee('billing');
+      allow write: if canChange('billing') && billId.matches('^s[bsoa]_[A-Za-z0-9_-]{1,200}$');
     }
 
     match /storms/{stormId} {

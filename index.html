@@ -712,6 +712,18 @@
     </div>
     </div>
 
+    <!-- Every other week, one QuickBooks invoice per customer for their
+         visits since the last (snowbills.js): whoever sees billing. -->
+    <div data-part="bills">
+    <div class="section" id="snowBillsSection" hidden>
+      <div class="section-head">
+        <span class="section-title">🧾 Snow bills</span>
+        <span class="section-badge" id="snowBillsBadge"></span>
+      </div>
+      <div class="section-body"><div id="snowBillsWrap"></div></div>
+    </div>
+    </div>
+
     <div data-part="season">
     <div class="section" hidden>
       <div class="section-head">
@@ -1418,6 +1430,17 @@
         <div class="field"><span class="label">Phone</span><input id="sfPhone" type="tel" placeholder="(608) 555-0123"></div>
         <div class="field"><span class="label">Email</span><input id="sfEmail" type="email" placeholder="client@email.com"></div>
       </div>
+      <!-- How their bills go (snowbills.js): a QuickBooks invoice every two
+           weeks, or entered on the customer's own billing website. -->
+      <div class="grid g2">
+        <div class="field"><span class="label">How they're billed</span>
+          <select id="sfBillOn" onchange="snowFormToggle()">
+            <option value="">QuickBooks invoice, every two weeks</option>
+            <option value="site">On their own website — not QuickBooks</option>
+          </select></div>
+        <div class="field" id="sfBillSiteRow" hidden><span class="label">Which website</span>
+          <input id="sfBillSite" autocomplete="off" placeholder="e.g. their facilities company's site"></div>
+      </div>
 
       <div class="form-section-label">Pricing</div>
       <div class="grid g4">
@@ -1541,6 +1564,7 @@
 <script src="./snowmap.js"></script>
 <script src="./snowstats.js"></script>
 <script src="./snowpast.js"></script>
+<script src="./snowbills.js"></script>
 <script src="./snowlook.js"></script>
 <script src="./goto.js"></script>
 <script src="./boards.js"></script>

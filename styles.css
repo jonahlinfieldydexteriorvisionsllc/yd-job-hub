@@ -6846,3 +6846,41 @@ html[data-night] #stormWrap .storm-clockback { border-color:var(--brand-2); }
 .hm-csort-b { display:flex; gap:6px; flex:0 0 auto; }
 .hm-csort-b .btn { min-height:40px; }
 @media (pointer: coarse), (max-width:720px) { .hm-csort-b .btn { min-height:44px; } }
+
+/* ------------------------------------------------------------ snow bills
+   Snow -> Bills (snowbills.js): every other week, one bill per customer. */
+.sb-cycle { font-size:13px; color:var(--muted); line-height:1.5; margin-bottom:12px; }
+.sb-cycle b { color:var(--text); }
+.sb-move { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:8px; }
+.sb-move .btn { min-height:44px; }
+.sb-visit-acts { display:flex; flex-wrap:wrap; gap:4px 12px; }
+.sb-inv { margin-top:6px; border-top:1px solid var(--border); }
+.sb-inv > summary { cursor:pointer; min-height:44px; display:flex; align-items:center; font-size:13px; color:var(--brand-ink); }
+.sb-inv-line { display:flex; justify-content:space-between; gap:12px; padding:4px 0; font-size:12px; color:var(--muted); }
+.sb-inv-line span:first-child { min-width:0; overflow-wrap:anywhere; }
+.sb-inv-line span:last-child { white-space:nowrap; }
+.sb-inv-memo { border-top:1px dashed var(--border); color:var(--text); }
+.sb-block { margin:0 0 16px; }
+.sb-block-head { font-weight:700; font-size:14px; margin:4px 0 8px; }
+.sb-acct { border:1px solid var(--border); border-radius:10px; padding:10px 12px; margin-bottom:10px; background:var(--surface); }
+.sb-acct-head { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; margin-bottom:6px; }
+.sb-acct-head span { color:var(--muted); }
+.sb-acct-head span b { color:var(--text); }
+.sb-visit { display:flex; flex-wrap:wrap; align-items:center; gap:2px 12px; padding:6px 0; border-top:1px solid var(--border); font-size:13px; }
+.sb-when { flex:1 1 220px; min-width:0; overflow-wrap:anywhere; }
+.sb-amt { white-space:nowrap; }
+.sb-amt small { white-space:normal; }
+.sb-off { min-height:44px; padding:0 4px; }
+.sb-acts { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+.sb-acts .btn { min-height:44px; }
+.sb-warn { font-size:13px; color:var(--st-due-ink); background:var(--st-due-soft); border-radius:8px; padding:8px 10px; margin:6px 0; }
+.sb-warn .link-btn, .sb-warn .btn { min-height:44px; }
+.sb-send { width:100%; margin-top:4px; }
+.sb-bad { color:var(--neg); }
+.sb-fold { margin:8px 0; }
+.sb-fold > summary { cursor:pointer; min-height:44px; display:flex; align-items:center; font-weight:600; }
+.sb-hist { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px; padding:8px 0;
+  border-top:1px solid var(--border); font-size:13px; }
+.sb-hist > span:first-child { flex:1 1 240px; min-width:0; overflow-wrap:anywhere; }
+.sb-hist-acts { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.sb-hist .btn, .sb-hist .link-btn { min-height:44px; }

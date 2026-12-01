@@ -36,9 +36,15 @@
   // went down (Jonah, 10 Nov 2026: "invoices properly show everything
   // including number of salt applications"). [{cents each, n, words}], in
   // pass order; a price that changed between passes is a line of its own.
-  function saltGroups(lines) {
+  // `labelOf` (a two-week snow bill, snowbills.js): the lines are already in
+  // the order to print, and each salting is named by its day -- "Dec 3:
+  // 120 lb" -- since a bill holds several storms; one with no weight still
+  // names its day.
+  function saltGroups(lines, labelOf) {
     const by = {}, order = [];
-    (lines || []).slice().sort((a, b) => (count(a.pass) || 1) - (count(b.pass) || 1)).forEach(l => {
+    const list = (lines || []).slice();
+    if (!labelOf) list.sort((a, b) => (count(a.pass) || 1) - (count(b.pass) || 1));
+    list.forEach(l => {
       const c = count(l.saltCents);
       if (!(c > 0)) return;
       if (!by[c]) { by[c] = { cents: c, n: 0, lbs: [] }; order.push(c); }
@@ -46,7 +52,10 @@
       g.n++;
       const lb = count(l.saltLbs) > 0 ? count(l.saltLbs).toLocaleString('en-US') + ' lb'
         : count(l.saltBags) > 0 ? count(l.saltBags) + ' bags' : '';
-      if (lb) g.lbs.push((count(l.pass) > 1 ? 'pass ' + count(l.pass) + ': ' : '') + lb);
+      if (labelOf) {
+        const day = String(labelOf(l) || '');
+        if (day || lb) g.lbs.push(day && lb ? day + ': ' + lb : day || lb);
+      } else if (lb) g.lbs.push((count(l.pass) > 1 ? 'pass ' + count(l.pass) + ': ' : '') + lb);
     });
     return order.map(c => Object.assign(by[c], {
       words: 'Salt application' + (by[c].n > 1 ? 's (' + by[c].n + ')' : '') +
@@ -310,15 +319,12 @@
                  : 'billing not available') +
               (b && b.skipped && b.skipped.length ? ' · ' + b.skipped.length + ' skipped' : '') +
             '</div>' +
+            // Billed with everyone's other visits every two weeks (snowbills.js;
+            // Jonah, 30 Nov 2026), not storm by storm: where its visits stand.
+            (b && window.YDSnowBills ? YDSnowBills.stormLine(id, b) : '') +
           '</div>' +
           '<div class="storm-row-actions">' +
             '<button class="btn btn-sm" onclick="stormDetail(\'' + id + '\')">Detail</button>' +
-            // Exporting hands out invoice numbers, so it is Billing "change".
-            (ydCan('billing', 'change')
-              ? '<button class="btn btn-sm btn-accent" onclick="exportStormCsv(\'' + id + '\')">QuickBooks CSV</button>' : '') +
-            (window.YDQuickBooks && YDQuickBooks.connected() && ydCan('billing', 'change')
-              ? '<button class="btn btn-sm btn-filled" onclick="sendStormToQuickBooks(\'' + id + '\')">Send to QuickBooks</button>'
-              : '') +
             (window.YDAuth && YDAuth.isOwner
               ? '<button class="btn btn-sm btn-danger" onclick="deleteStorm(\'' + id + '\')" title="Delete this storm">🗑 Delete</button>' : '') +
           '</div>' +
@@ -431,11 +437,12 @@
           b.skipped.map(s2 => '<div class="storm-row-sub">' + esc(accountName(s2.accountId)) +
             ' — ' + esc(s2.reason || 'no reason given') + '</div>').join('') + '</div>'
         : '') +
-      '<div style="display:flex;gap:8px;margin-top:20px;flex-wrap:wrap">' +
-        '<button class="btn btn-accent" onclick="exportStormCsv(\'' + id + '\')">Download QuickBooks CSV</button>' +
-        (window.YDQuickBooks && YDQuickBooks.connected()
-          ? '<button class="btn btn-filled" onclick="sendStormToQuickBooks(\'' + id + '\')">Send to QuickBooks</button>'
-          : '') +
+      // Its visits go out on the two-week snow bills (snowbills.js), not
+      // from here; the file is for when QuickBooks isn't connected.
+      '<div class="hint" style="margin-top:16px">These visits are billed with each customer’s others, every two weeks: ' +
+        '<button class="link-btn" onclick="closeStormDetail(); openSnowBills()">Snow → Bills</button></div>' +
+      '<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">' +
+        (ydCan('billing', 'change') ? '<button class="btn" onclick="exportStormCsv(\'' + id + '\')">Download QuickBooks CSV</button>' : '') +
         '<button class="btn" onclick="copyStormSummary(\'' + id + '\')">Copy summary</button>' +
       '</div>';
     document.getElementById('stormDetailModal').classList.add('active');
@@ -546,7 +553,8 @@
             const onSite = minutesBetween(stop.arrivedAt, stop.departedAt);
             const paused = window.YDClock ? YDClock.pausedMinutesAt(id, stop.arrivedAt, stop.departedAt) : 0;
             mins = Math.max(0, onSite - paused);
-            Object.assign(extra, { accountId: accountId, pass: pass, minutes: mins, onSiteMinutes: onSite, pausedMinutes: paused });
+            Object.assign(extra, { accountId: accountId, pass: pass, minutes: mins, onSiteMinutes: onSite, pausedMinutes: paused,
+                                   arrivedAt: stop.arrivedAt || null, departedAt: stop.departedAt || null });
           }
           const p = YDSnow.priceVisit(accountId, inches, mins, s.crewSize, salted);
           if (!p) throw new Error('No price for ' + accountName(accountId) + ' — check their pricing on the Snow tab');
@@ -582,7 +590,9 @@
         const sent = (b.quickbooks || {})[accountId];
         result = { bill: Object.assign({}, b, patch), name: accountName(accountId), totalCents: count(line.totalCents),
                    wasCents: was ? was.totalCents : 0, inQuickBooks: sent ? (sent.number || sent.id || 'yes') : null,
-                   numbered: (b.invoiceNos || {})[accountId] || null };
+                   numbered: (b.invoiceNos || {})[accountId] || null,
+                   // The two-week bill it went on, if any (snowbills.js).
+                   onBill: window.YDSnowBills ? YDSnowBills.billWords(id, stopId) : '' };
         return [patch, { inchesCleared: inches, saltLbs: salt, fixedAt: at, fixedBy: by || '' }];
       });
     } catch (e) {
@@ -593,6 +603,8 @@
     }
     billingCache[id] = result.bill;
     render();
+    // The snow bills (snowbills.js) follow the fixed figure.
+    document.dispatchEvent(new CustomEvent('yd-billing-changed'));
     delete result.bill;
     return result;
   }
@@ -601,7 +613,8 @@
   // doing by hand.
   function fixedWords(r) {
     return r.name + ': ' + money(r.wasCents) + ' → ' + money(r.totalCents) +
-      (r.inQuickBooks ? ' — invoice ' + r.inQuickBooks + ' is already in QuickBooks: change it there too'
+      (r.onBill ? ' — ' + r.onBill
+        : r.inQuickBooks ? ' — invoice ' + r.inQuickBooks + ' is already in QuickBooks: change it there too'
         : r.numbered ? ' — invoice ' + r.numbered + ' was already exported: export it again or change it in QuickBooks' : '');
   }
 
@@ -638,7 +651,7 @@
       // QuickBooks has to be changed there by hand.
       const area = document.getElementById('stormFixArea');
       if (area) area.innerHTML = '<div class="hint fix-done">✔ ' + esc(fixedWords(r)) + '</div>';
-      showToast(fixedWords(r), r.inQuickBooks || r.numbered ? 9000 : 3000);
+      showToast(fixedWords(r), r.inQuickBooks || r.numbered || r.onBill ? 9000 : 3000);
     } catch (e) { showToast(e.message || String(e), 6000); }
   };
 
@@ -674,6 +687,12 @@
       if (inQb.length && !(await ydConfirm(inQb.length + ' of this storm’s invoices are already in QuickBooks, sent from Job Hub. ' +
           'Importing this file as well would bill those customers twice.',
           { title: 'Already sent to QuickBooks', ok: 'Download anyway', cancel: 'Don’t', danger: true }))) return;
+      // On a two-week snow bill already (snowbills.js), or left off there.
+      const onBills = peek && Array.isArray(peek.lines) && window.YDSnowBills
+        ? peek.lines.filter(l => YDSnowBills.billOf(id, stopIdOf(l.accountId, count(l.pass) || 1))).length : 0;
+      if (onBills && !(await ydConfirm(onBills + ' of this storm’s visits are already on a snow bill (Snow → Bills). ' +
+          'Importing this file as well would bill them twice.',
+          { title: 'Already on a snow bill', ok: 'Download anyway', cancel: 'Don’t', danger: true }))) return;
     } catch (e) { /* no signal: the numbering below says so */ }
     try {
       await oneAtATime(async () => {
@@ -732,6 +751,7 @@
         // printing both reads like a mistake.
         const day = stormDay(s);
         const visit = 'Snow removal ' + day + (l.pass > 1 ? ' (pass ' + l.pass + ')' : '') +
+                      (l.arrivedAt && window.YDSnowBills ? ' — arrived ' + YDSnowBills.timeWords(l.arrivedAt) : '') +
                       ' — ' + l.inches + '" cleared';
         // Plowing, salt and labour are separate lines because a customer
         // querying a bill asks about one of them, not the total. Salt is put
@@ -978,7 +998,8 @@
     return out;
   }
 
-  window.YDBilling = { storms: () => storms, render, seasonByAccount, fixVisit, fixedWords, saltGroups, visits };
+  window.YDBilling = { storms: () => storms, render, seasonByAccount, fixVisit, fixedWords, saltGroups, visits,
+                       billingOf: billingFor, stopIdOf: stopIdOf };
 
   // Dropped on sign-out (the page does not reload), so the next person on the
   // same device neither inherits these figures nor misses a fresh watch.

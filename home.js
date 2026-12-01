@@ -1416,6 +1416,19 @@
         fmtMoney(bills.reduce((t, b) => t + (b.cents || 0), 0) / 100),
         bills.slice(0, 3).map(b => esc(b.name)).join(' · ') + (bills.length > 3 ? ' …' : ''), '', 'openMonthlyBills()'));
     }
+    // Bill day (snowbills.js): every other week, one bill per snow customer.
+    const snowDue = window.YDSnowBills && YDSnowBills.due ? YDSnowBills.due() : null;
+    if (snowDue) {
+      any = true;
+      if (snowDue.n || snowDue.waiting) {
+        rows.push(line('🧾', snowDue.n ? '<b>' + plural(snowDue.n, 'snow bill') + ' to send</b> · ' + fmtMoney(snowDue.cents / 100)
+            : '<b>Snow bills waiting</b>',
+          'Visits through ' + esc(snowDue.throughWords) + (snowDue.n ? ' — one tap sends them, emailed from QuickBooks' : '') +
+            (snowDue.waiting ? ' · ' + plural(snowDue.waiting, 'customer') + ' not matched to QuickBooks yet' : ''), '', 'openSnowBills()'));
+      }
+      snowDue.site.forEach(x => rows.push(line('🧾', '<b>' + esc(x.name) + '</b> · ' + plural(x.n, 'visit') + ' to bill',
+        'On ' + esc(x.where || 'their own website') + ' — not QuickBooks', '', 'openSnowBills()')));
+    }
     if (can('billing', 'change') && window.YDInvoices && YDInvoices.toDo) {
       any = true;
       const due = YDInvoices.toDo();

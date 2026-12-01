@@ -6,7 +6,7 @@
 //   CONNECT   hand the owner to Intuit and notice when they come back
 //   MATCH     say which QuickBooks customer each snow account is, and which
 //             product each kind of line is
-//   SEND      raise the invoices for a closed storm
+//   SEND      the two-week snow bills go through here (snowbills.js asks)
 //
 // (Estimates, the invoice an accepted one becomes, and the payments on it
 // go through the same connection from estimate.js and the server's hourly
@@ -19,7 +19,7 @@
 // an invoice raised against the wrong customer is worse than one not raised.
 //
 // Nothing here guesses an invoice number. QuickBooks assigns it and hands it
-// back, and that number is written onto the storm.
+// back, and that number is written onto the bill.
 
 (function () {
   'use strict';
@@ -39,7 +39,7 @@
 
   const el = id => document.getElementById(id);
   const isOwner = () => !!(window.YDAuth && window.YDAuth.isOwner);
-  // Sending storms to QuickBooks is billing: the owner, or an admin who may
+  // Sending snow bills to QuickBooks is billing: the owner, or an admin who may
   // change billing. Connecting and disconnecting stay the owner's alone.
   const sends = () => ydCan('billing', 'change');
   const endpoint = () => ((window.YD_CONFIG || {}).claudeEndpoint || '').replace(/\/+$/, '');
@@ -82,7 +82,7 @@
   // or busy -- is not "not connected": it said nothing either way. Only the
   // server's own answer (connected: false) shows the Connect button; this
   // shows "Couldn't check" and Try again, keeping the last answer it had.
-  // (What it last knew stays, for the storm list's Send buttons.)
+  // (What it last knew stays, for the snow bills' Send button.)
   const couldNotCheck = (e, was) => ({
     connected: !!(was && was.connected), env: was && was.env, company: was && was.company,
     // A fetch that never reached anywhere says only "Failed to fetch": no use to anyone.
@@ -234,7 +234,7 @@
         '<div class="qb-intro">' +
           '<p>Connecting QuickBooks lets Job Hub put your estimates in QuickBooks for the customer ' +
           'to read and sign, make the invoice when one is accepted, keep an eye on what has been paid, ' +
-          'and raise the invoices for a storm — instead of typing them in twice or exporting a file. ' +
+          'and send the snow bills every two weeks — instead of typing them in twice or exporting a file. ' +
           'QuickBooks gives every estimate and invoice its own number, so the two can never drift apart.</p>' +
           (state.env === 'sandbox'
             ? '<div class="qb-note">This is pointed at a <strong>practice company</strong>, ' +
@@ -267,9 +267,9 @@
         ? '<div class="qb-note">A <strong>practice company</strong> — invoices raised ' +
           'here do not appear in your real books.</div>' : '') +
       '<p class="hint qb-what">Estimates, their invoices and payments go through this connection — from the Estimate ' +
-        'on each job. Below is what the storm invoices need: what each line is sold as, and which customer each snow account is.</p>' +
+        'on each job. Below is what the snow bills need: what each line is sold as, and which customer each snow account is.</p>' +
 
-      '<div class="qb-head">Storm invoices — what each line is sold as</div>' +
+      '<div class="qb-head">Snow bills — what each line is sold as</div>' +
       '<div class="qb-rows">' +
         LINE_KINDS.map(([key, label, hint]) =>
           '<div class="qb-row">' +
@@ -311,151 +311,29 @@
   }
 
   // ------------------------------------------------------------- sending
+  //
+  // Snow is billed every two weeks, one invoice per customer for all their
+  // visits since the last (snowbills.js; Jonah, 30 Nov 2026) -- no longer
+  // storm by storm. That file builds the bills; this one says which
+  // QuickBooks customer and product each is, and asks the server.
 
-  // Turns a storm's billing into invoices, one per account, and writes back the
-  // number QuickBooks gave each one.
-  window.sendStormToQuickBooks = async function (stormId) {
-    if (!sends()) return;
-    if (!state || !state.connected) { openQuickBooks(); return; }
-    // The customer matches load when the QuickBooks screen opens, which may
-    // not have happened yet this session -- and a check that got no answer
-    // is asked again before anything is sent.
-    if (!customers.length || state.checkFailed) await refresh();
-    if (!state || !state.connected || state.checkFailed) { openQuickBooks(); return; }
-
-    const b = await window.YDDb.get('storms/' + stormId + '/private', 'billing');
-    if (!b || !b.lines || !b.lines.length) { showToast('No billing recorded for that storm'); return; }
-
-    const already = b.quickbooks || {};
-    const byAccount = {};
-    b.lines.forEach(l => { (byAccount[l.accountId] = byAccount[l.accountId] || []).push(l); });
-
-    const accounts = (window.YDSnow && YDSnow.accounts()) || {};
-    const todo = Object.keys(byAccount).filter(a => !already[a]);
-    const missing = todo.filter(a => !map.customers[a]);
-    if (missing.length) {
-      showToast(missing.length + ' account' + (missing.length === 1 ? ' is' : 's are') +
-                ' not matched to a QuickBooks customer yet');
-      openQuickBooks();
-      return;
-    }
-    if (!todo.length) { showToast('Every invoice for that storm is already in QuickBooks'); return; }
-    // The other way in: the same storm downloaded as a QuickBooks CSV
-    // (billing.js) gave these invoice numbers. If that file was imported,
-    // raising them here bills each of those customers a second time.
-    const csv = todo.filter(a => (b.invoiceNos || {})[a]);
-    if (csv.length && !(await ydConfirm(csv.length + ' of these were already put in a QuickBooks CSV download (invoice #' +
-        csv.map(a => b.invoiceNos[a]).slice(0, 5).join(', #') + (csv.length > 5 ? '…' : '') + '). ' +
-        'If that file was imported into QuickBooks, raising them here bills those customers twice.',
-        { title: 'Already exported as a CSV', ok: 'Raise them anyway', cancel: 'Don’t', danger: true }))) return;
-
-    const storm = (window.YDBilling && YDBilling.storms()[stormId]) || {};
-    const when = new Date(storm.startedAt || storm.closedAt || Date.now());
-    const day = when.getFullYear() + '-' + two(when.getMonth() + 1) + '-' + two(when.getDate());
-    const due = new Date(when.getTime() + 30 * 864e5);
-    const dueDay = due.getFullYear() + '-' + two(due.getMonth() + 1) + '-' + two(due.getDate());
-    const label = when.toLocaleDateString('en-US',
-      { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
-
-    if (!(await ydConfirm(state.env === 'sandbox' ? 'This is the practice company.' : '',
-                 { title: 'Raise ' + todo.length + ' invoice' + (todo.length === 1 ? '' : 's') + ' in QuickBooks for ' + label + '?',
-                   ok: 'Raise them' }))) return;
-
-    const done = Object.assign({}, already);
-    let made = 0, failed = 0, halted = false;
-    for (const accountId of todo) {
-      const lines = [];
-      byAccount[accountId].sort((x, y) => x.pass - y.pass).forEach(l => {
-        const pass = l.pass > 1 ? ' (pass ' + l.pass + ')' : '';
-        if (l.plowCents) {
-          lines.push({ description: 'Snow removal ' + label + pass + ' — ' + l.inches + '" cleared',
-                       qty: 1, rate: l.plowCents / 100, amount: l.plowCents / 100,
-                       itemId: map.items.plow || '' });
-        }
-        if (l.laborCents) {
-          const hours = l.manHours != null ? l.manHours
-            : Math.round((l.minutes / 60) * (storm.crewSize || 1) * 100) / 100;
-          // The rate stored when the storm closed -- the one the customer
-          // agreed. Dividing the total back by the hours printed $25.53 on a
-          // $25.50 rate for a short visit, on the customer's own invoice. The
-          // CSV export already works this way. Storms closed before the rate
-          // was stored fall back to the division, which at least keeps
-          // quantity times rate equal to the amount.
-          const rateCents = l.laborRateCents != null ? l.laborRateCents
-            : (hours ? Math.round(l.laborCents / hours) : 0);
-          lines.push({ description: 'Labor — ' + l.minutes + ' min on site, ' +
-                         (storm.crewSize || 1) + ' crew',
-                       qty: hours, rate: rateCents / 100,
-                       amount: l.laborCents / 100, itemId: map.items.labor || '' });
-        }
-      });
-      // Salt after the visits, put together: quantity = how many times it
-      // went down, each at its price (billing.js saltGroups -- the CSV says
-      // the same). Pounds, or bags on an older storm, in the words.
-      // A half-loaded page without that helper must not raise an invoice with
-      // the salt left off: stopped, said, nothing sent.
-      if (!(window.YDBilling && YDBilling.saltGroups) && byAccount[accountId].some(l => l.saltCents > 0)) {
-        halted = true;
-        break;
-      }
-      (window.YDBilling && YDBilling.saltGroups ? YDBilling.saltGroups(byAccount[accountId]) : []).forEach(g => {
-        lines.push({ description: g.words, qty: g.n, rate: g.cents / 100,
-                     amount: Math.round(g.cents * g.n) / 100, itemId: map.items.salt || '' });
-      });
-
-      try {
-        const res = await ask('/qb/invoice', {
-          customerId: map.customers[accountId],
-          txnDate: day, dueDate: dueDay,
-          memo: 'Snow removal ' + label,
-          privateNote: 'Raised from YD Job Hub, storm ' + stormId,
-          lines: lines,
-          // The same storm and account always send the same key, so if the
-          // answer is lost on the way back and this is pressed again, QuickBooks
-          // hands back the invoice it already made instead of raising another.
-          requestKey: stormId + '/' + accountId,
-        });
-        // Recorded at once, one at a time, so if the next one fails the ones
-        // already raised are not raised twice. Not awaited: the write lands on
-        // this device straight away, and waiting for the server stalled the
-        // send between invoices on a weak signal -- and a refused write counted
-        // an invoice QuickBooks had already made as failed.
-        done[accountId] = { id: res.id, number: res.docNumber, at: new Date().toISOString() };
-        made++;
-        Promise.resolve(window.YDDb.put('storms/' + stormId + '/private', 'billing', { quickbooks: Object.assign({}, done) }))
-          .catch(e => {
-            console.warn('[qb] invoice record not saved:', e.code || e.message);
-            if (e && e.code === 'permission-denied') showToast('Invoice raised, but not recorded on the storm — note its number');
-          });
-      } catch (e) {
-        failed++;
-        console.warn('[qb] invoice failed for', accountId, e.message);
-        showToast(((accounts[accountId] || {}).name || accountId) + ': ' + e.message);
-        // A dead connection: stop, and show the Connect screen with the reason
-        // rather than failing every remaining account one by one.
-        if (e.reconnect) {
-          state = { connected: false, reconnect: true, error: e.message, env: state.env };
-          openQuickBooks();
-          break;
-        }
-      }
-    }
-
-    if (made) {
-      const numbers = todo.map(a => done[a] && done[a].number).filter(Boolean);
-      showToast(made + ' invoice' + (made === 1 ? '' : 's') + ' raised' +
-        (numbers.length ? ' — ' + numbers.join(', ') : '') +
-        (failed ? ', ' + failed + ' failed' : '') +
-        (halted ? '. The rest weren’t sent: reload the page, then send again' : ''));
-      if (window.YDBilling) YDBilling.render();
-    } else if (halted) {
-      showToast('The billing screen hasn’t finished loading — reload the page, then send again');
-    } else if (failed) {
-      showToast('No invoices were raised');
-    }
-  };
-
-  const two = n => String(n).padStart(2, '0');
+  // The matches and the connection, checked before anything is sent: the
+  // customer list loads when the QuickBooks screen opens, which may not have
+  // happened yet this session, and a check that got no answer is asked
+  // again. True only when QuickBooks said it is connected.
+  async function readyToSend() {
+    if (!sends()) return false;
+    if (!state || !state.connected || !customers.length || state.checkFailed) await refresh();
+    return !!(state && state.connected && !state.checkFailed);
+  }
+  // The map as last read, for the bills screen to say who is not matched
+  // yet without asking QuickBooks for its whole customer list.
+  async function readMap() { if (sends() && !(map.customers && Object.keys(map.customers).length)) await loadMap(); return map; }
+  // A dead connection, from a send: the Connect screen with the reason.
+  function lostConnection(e) {
+    state = { connected: false, reconnect: true, error: e.message, env: state && state.env };
+    openQuickBooks();
+  }
 
   // At sign-in only the status is asked for. That call is what keeps the
   // QuickBooks connection from expiring over a quiet summer, so it has to run;
@@ -464,15 +342,22 @@
   async function checkStatus() {
     try { state = await ask('/qb/status'); }
     catch (e) { state = couldNotCheck(e, state); }
-    // The storm list usually draws before this answers; its "Send to
-    // QuickBooks" buttons depend on the answer.
-    if (window.YDBilling && YDBilling.render) YDBilling.render();
+    // The snow bills usually draw before this answers; their Send button
+    // depends on the answer.
+    document.dispatchEvent(new CustomEvent('yd-qb-status'));
   }
 
   window.YDQuickBooks = {
     state: () => state,
     connected: () => !!(state && state.connected),
     refresh: refresh,
+    // For the snow bills (snowbills.js).
+    map: () => map,
+    customers: () => customers,     // [{id, name, email}] once read
+    readMap: readMap,
+    readyToSend: readyToSend,
+    lostConnection: lostConnection,
+    ask: ask,
   };
 
   document.addEventListener('yd-auth', e => {

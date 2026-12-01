@@ -5454,15 +5454,83 @@ def create_invoice(body):
     else:
         request_id = uuid.uuid4().hex          # still protects this request's own retries
 
+    # A snow bill is emailed as soon as it is made (snowbills.js; Jonah, 30
+    # Nov 2026: bills every two weeks, due when sent). The address is the
+    # customer's in QuickBooks, put on the invoice AFTER the request id is
+    # worked out: an email changed in QuickBooks between a try and its retry
+    # must not make the retry look like a different invoice -- that would
+    # raise a second one.
+    want_email = bool(body.get("email"))
+    if want_email:
+        to = _customer_email(customer_id)
+        if to:
+            invoice["BillEmail"] = {"Address": to}
+
     # The request id is worked out first (above), so a retry is recognised
     # whatever number this one is given.
     inv = _make("Invoice", _numbered("Invoice", invoice), request_id)
-    return {
+    out = {
         "id": inv.get("Id"),
         "docNumber": inv.get("DocNumber"),
         "total": inv.get("TotalAmt"),
         "txnDate": inv.get("TxnDate"),
     }
+    if want_email:
+        out.update(_email_new_invoice(inv))
+    return out
+
+
+def _customer_email(customer_id):
+    """The customer's email in QuickBooks, or '' (none, or not readable)."""
+    try:
+        c = _query_one("Customer", "Id = '%s'" % _quote(customer_id)) or {}
+    except (RuntimeError, PermissionError) as err:
+        print("quickbooks: customer %s email not read: %s" % (customer_id, err))
+        return ""
+    return str(((c.get("PrimaryEmailAddr") or {}).get("Address")) or "").strip()
+
+
+def _email_new_invoice(inv):
+    """Email a just-made invoice from QuickBooks, once. Never raises: the
+    invoice is made either way, and the answer says what happened to the
+    email -- {emailedTo, emailedAt} or {emailError}.
+
+    A repeat of the same request (a retry after a lost answer) hands back
+    the invoice as it was first made, before any email; so it is read again
+    first, and one QuickBooks says was emailed is not emailed a second time.
+    Due the day it goes out, like every invoice (Jonah: "Invoices are due
+    the day they are sent"): one made on an earlier try is moved to today."""
+    inv_id = str(inv.get("Id") or "")
+    if not inv_id:
+        return {"emailError": "QuickBooks gave no invoice id"}
+    try:
+        fresh = _query_one("Invoice", "Id = '%s'" % _quote(inv_id)) or inv
+    except (RuntimeError, PermissionError):
+        fresh = inv
+    to = str(((fresh.get("BillEmail") or {}).get("Address")) or "").strip()
+    if fresh.get("EmailStatus") == "EmailSent":
+        return {"emailedTo": to, "emailedAt": ((fresh.get("DeliveryInfo") or {}).get("DeliveryTime")) or "",
+                "alreadyEmailed": True}
+    if not to:
+        return {"emailError": "The customer has no email in QuickBooks — add it on the invoice there, then press Send"}
+    today = _chicago_day()
+    if str(fresh.get("DueDate") or "") != today and fresh.get("SyncToken") is not None:
+        try:
+            fresh = _call("POST", "invoice", body={"Id": inv_id, "SyncToken": fresh["SyncToken"], "sparse": True,
+                                                   "DueDate": today}).get("Invoice") or fresh
+        except (RuntimeError, PermissionError) as err:   # the bill still goes; its due date stays as it was
+            print("quickbooks: due date of invoice %s not moved to today: %s" % (inv_id, err))
+    # Several addresses on the customer ("a@x.com, b@x.com"): QuickBooks
+    # sends to the invoice's own BillEmail when no sendTo is given -- one
+    # sendTo holding a list may be refused.
+    several = "," in to or ";" in to
+    try:
+        _call("POST", "invoice/%s/send" % inv_id, params=None if several else {"sendTo": to}, empty_body=True,
+              retry=False)                       # an email: never sent twice (_send)
+    except (RuntimeError, PermissionError) as err:
+        print("quickbooks: invoice %s made but not emailed: %s" % (inv_id, err))
+        return {"emailError": "Made, but the email may not have gone (%s) — check it in QuickBooks before sending it again" % err}
+    return {"emailedTo": to, "emailedAt": _now().isoformat()}
 
 
 def keepalive():

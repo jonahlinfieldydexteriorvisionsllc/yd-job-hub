@@ -863,6 +863,9 @@
     // route -- left unset ('') on an account nobody has said for yet.
     set('sfSaltKind', saltKindOf(a));
     tick('sfSaltAsNeeded', !!(a && a.saltAsNeeded === true));
+    // How their bills go (snowbills.js).
+    set('sfBillOn', p && p.billOn === 'site' ? 'site' : '');
+    set('sfBillSite', p && p.billSite);
     const app = saltAppExtra(p);
     set('sfSaltApp', app && dollars(app.cents));
 
@@ -909,6 +912,8 @@
 
   window.snowFormToggle = function () {
     document.getElementById('sfPerInchRow').hidden = !checked('sfPerInchOn');
+    const siteRow = document.getElementById('sfBillSiteRow');
+    if (siteRow) siteRow.hidden = val('sfBillOn') !== 'site';
     document.getElementById('sfSaltRow').hidden = !checked('sfSaltOn');
     const kind = val('sfSaltKind');
     document.querySelectorAll('.sf-salt-kind').forEach(b => {
@@ -959,6 +964,7 @@
       t13: money('sfT13'), t46: money('sfT46'), t6: money('sfT6'), t9: money('sfT9'),
       perInchAmt: money('sfPerInchAmt'), perInchAbove: parseInt(val('sfPerInchAbove'), 10) || 3, saltAmt: money('sfSaltAmt'),
       saltKind: val('sfSaltKind'), saltApp: money('sfSaltApp'), saltAsNeeded: checked('sfSaltAsNeeded'),
+      billOn: val('sfBillOn') === 'site' ? 'site' : '', billSite: val('sfBillSite').trim().slice(0, 120),
     };
     const mySeq = formSeq;
 
@@ -1059,6 +1065,11 @@
     const priv = {
       phone: form.phone,
       email: form.email,
+      // Billed on the customer's own website (a facilities company's): never on
+      // a QuickBooks snow bill (snowbills.js). Written every save, as null
+      // when not: the save is merged, and a key left out kept the old one.
+      billOn: form.billOn || null,
+      billSite: form.billOn ? (form.billSite || null) : null,
       laborRateCents: form.labor,
       pricing: {
         mode: form.perInchOn ? 'tieredPlusPerInch' : 'tiered',
@@ -1123,6 +1134,7 @@
     const app = saltAppExtra(p);
     out['Salt each time'] = app ? C.money(app.cents) : 'off';
     out['Labor rate per hour'] = typeof (p && p.laborRateCents) === 'number' ? C.money(p.laborRateCents) : 'not set';
+    out['Billed'] = p && p.billOn === 'site' ? 'on their own website' + (p.billSite ? ' (' + p.billSite + ')' : '') : 'QuickBooks, every two weeks';
     return out;
   }
   function logRates(name, id, was, now, isNew) {

@@ -1737,6 +1737,9 @@
       lines.push({
         accountId: s.accountId, pass: s.pass || 1, inches: inches, minutes: mins,
         onSiteMinutes: onSite, pausedMinutes: paused,
+        // When the crew got there and left: each visit on a customer's bill
+        // says the time they arrived (snowbills.js; Jonah, 30 Nov 2026).
+        arrivedAt: s.arrivedAt || null, departedAt: s.departedAt || null,
         // Stored rather than recomputed at invoice time, so the hours printed
         // on the customer's invoice are the ones the charge was worked out from.
         manHours: p.manHours,
