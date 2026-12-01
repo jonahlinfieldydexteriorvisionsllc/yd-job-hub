@@ -763,9 +763,11 @@
     // file's copy, which may not be read yet.
     const mine = b.lines.filter(l => l && l.accountId && count(l.totalCents) > 0);
     if (!mine.length) return '';
-    const done = mine.filter(l => billed[stormId + '|' + YDBilling.stopIdOf(l.accountId, count(l.pass) || 1)] ||
-      (b.quickbooks || {})[l.accountId] || (b.invoiceNos || {})[l.accountId]).length;
-    const words = done === mine.length ? '✓ All billed'
+    const holder = l => billed[stormId + '|' + YDBilling.stopIdOf(l.accountId, count(l.pass) || 1)];
+    const done = mine.filter(l => holder(l) || (b.quickbooks || {})[l.accountId] || (b.invoiceNos || {})[l.accountId]).length;
+    // A visit left off isn't billed: said apart.
+    const off = mine.filter(l => { const h = bills[holder(l)]; return h && h.how === 'off'; }).length;
+    const words = done === mine.length ? (off ? '✓ Nothing left to bill — ' + plural(off, 'visit') + ' not billed' : '✓ All billed')
       : done ? done + ' of ' + mine.length + ' visits billed — the rest go on ' + dayWords(nextBillDay(today()))
       : 'Not billed yet — goes on the bill of ' + dayWords(nextBillDay(today()));
     return '<div class="storm-row-sub">🧾 ' + esc(words) + '</div>';
