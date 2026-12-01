@@ -724,6 +724,9 @@ def _look_card(db, job_id, page, work, ticks, last, now):
         "jobId": job_id, "jobName": name, "jobNum": num or None,
         # His to do, not one for Claude's card runs (cards.py).
         "noClaude": True, "lookAt": job_id,
+        # Its button goes where it says to mark it finished (goto.js); the job
+        # itself is a second button, from jobId.
+        "goTo": "board:jobs",
         "doneAt": None, "createdAt": stamp, "createdBy": "Job Hub", "updatedAt": stamp, "updatedBy": "Job Hub",
     })
     return cid

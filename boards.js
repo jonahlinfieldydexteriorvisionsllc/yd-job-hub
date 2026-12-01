@@ -2528,6 +2528,14 @@
       esc(m.url) + '" target="_blank" rel="noopener">' + mailWords(m) + '</a>').join('') + '</div>' : '';
   }
   const notesWords = k => String((k && k.notes) || '').split('\n').filter(l => !MAIL_LINE.test(l)).join('\n').trim();
+  // Jonah, 30 Nov 2026: "for cards like 'hook up facebook again' ... a button
+  // that takes me where in the job hub i need to do the thing" (goto.js).
+  function goButtonsHtml(board, k, which) {
+    return window.YDGoTo && k && k.id ? window.YDGoTo.buttonsHtml(k, board.id, which) : '';
+  }
+  // The editor's box for it: Jonah and the office, not on the wish board
+  // (Claude's cards) or a crew member's.
+  const goBoxOn = board => !!window.YDGoTo && board.id !== WISHES && (isOwner() || seesJobs());
   // An address no map knows (functions/pins.py makes the card, pinFor on it):
   // place the pin from the card, or send it to the night run (Jonah, 9 Nov
   // 2026: "a notification to place a pin ... or to have you do it").
@@ -2633,9 +2641,13 @@
         ((k.assignees || []).length ? '<span>👤 ' + k.assignees.map(a => esc(nameOn(a))).join(', ') + '</span>' : '') +
         (k.jobName ? '<span>📋 ' + esc(k.jobName) + (jobNumOf(k) ? ' #' + esc(jobNumOf(k)) : '') + '</span>' : '') +
       '</div>' +
+      // Where in Job Hub the thing gets done, a tap (goto.js): first; what
+      // it's linked to (its job, customer, machine) after the email and pin.
+      goButtonsHtml(board, k, 'main') +
       pickupHtml(k) +
       mailButtonsHtml(k) +
       pinButtonsHtml(board, k) +
+      goButtonsHtml(board, k, 'links') +
       (notesWords(k) ? '<div class="bd-notes">' + esc(notesWords(k)) + '</div>' : '') +
       (list.length ? '<div class="bd-move-label">Checklist</div><div class="bd-checklist">' +
         list.map(i => '<label class="chk bd-chk"><input type="checkbox"' + (i.done ? ' checked' : '') +
@@ -3370,6 +3382,9 @@
         '</div>' +
         '<div class="jobpick-list" id="cdJobList" role="listbox" hidden></div>' +
         '<div class="hint">Crew see only the job’s name, never its price.</div></div>') +
+      (goBoxOn(board) ? '<div class="field"><span class="label">Button on this card — where in Job Hub it’s done</span>' +
+        '<select id="cdGoTo">' + window.YDGoTo.optionsHtml(openCard.cardId ? k : {}) + '</select>' +
+        '<div class="hint">Its job, customer or machine get a button of their own. No buttons takes those off too.</div></div>' : '') +
       '<div class="field"><span class="label">Notes</span>' +
         '<textarea id="cdNotes" rows="3" placeholder="Details, measurements, where to find things" onchange="cardPlaceFollow()">' +
         esc(k.notes || '') + '</textarea></div>' +
@@ -3388,6 +3403,12 @@
     drawCardType();
     cardRemindHint();
     drawCardPlace();
+    // What Job Hub would pick follows the title as it's typed.
+    const goBox = el('cdGoTo'), titleBox = el('cdTitle');
+    if (goBox && titleBox) titleBox.addEventListener('input', () => {
+      const o = goBox.options[0];
+      if (o && o.value === '') o.textContent = window.YDGoTo.autoWords(Object.assign({}, k, { title: titleBox.value }));
+    });
     // What the editor showed, box by box: saveCard sends back only the boxes
     // changed since, so whatever happened to the card meanwhile stands.
     openCard.shown = openCard.cardId ? {
@@ -3404,7 +3425,7 @@
       when: [val('cdDue'), val('cdTime'), val('cdRemind')].join('|'),
       urg: (document.querySelector('input[name="cdUrg"]:checked') || {}).value || '',
       labels: ticked('.cdLabel:checked'), color: pickedColor('cdColor'), job: val('cdJob'),
-      notes: val('cdNotes'), list: val('cdList'),
+      notes: val('cdNotes'), list: val('cdList'), go: val('cdGoTo'),
       // Only a place picked counts: one that follows the kind is no change.
       place: el('cdPlace') && el('cdPlace').dataset.picked ? val('cdPlace') : '',
     };
@@ -3696,6 +3717,9 @@
       updatedAt: nowIso(),
       updatedBy: myName(),
     };
+    // Where it's done in Job Hub (goto.js): only from the box, when the
+    // editor had it -- a card saved by someone without it keeps its own.
+    if (el('cdGoTo')) rec.goTo = val('cdGoTo') || null;
     Object.assign(rec, doneByPatch(board, was, !!openCard.cardId && colOf(board, was) === last, col === last, rec.doneAt));
     // A wish put on the wish board by someone other than Jonah waits for his
     // OK before Claude builds it (claudeHtml).
@@ -3718,6 +3742,7 @@
       if (same('job')) drop(['jobId', 'jobName', 'jobNum']);
       if (same('notes')) drop(['notes']);
       if (same('list')) drop(['checklist']);
+      if (same('go')) drop(['goTo']);
     }
     // A pickup keeps 👷 Crew, whatever was ticked (crewPickupPatch):
     // read off the card as it will be once saved -- a new title saying
@@ -4547,6 +4572,13 @@
       return b && k ? pinButtonsHtml(b, k) : '';
     },
     sendToClaude: sendToClaude,
+    // A card as it is now (goto.js names its job from it), and the line Home
+    // puts under a to-do card: where in Job Hub it gets done, a tap.
+    card: (boardId, cardId) => (cards[boardId] || {})[cardId] || null,
+    goLine: o => {
+      const b = o && o.auto === 'card' && boards[o.boardId], k = b && (cards[b.id] || {})[o.id];
+      return b && k && window.YDGoTo ? window.YDGoTo.lineHtml(k, b.id) : '';
+    },
     // The board in front of whoever is on the Boards tab (the sidebar's Bids).
     currentId: () => current,
     // The email a to-do on Home is about (mailOf), the reply first: a tap

@@ -429,6 +429,8 @@ def _lost_card(db, job_id, j):
         "Mark the bid lost on the Bids board, or move it back to Sent if you want to keep after it."
         % (said(n("email"), "email"), said(n("call"), "call")),
         jobId=job_id, jobName=name, jobNum=num or None, noClaude=True,
+        # The card's button goes where it says (goto.js): the Bids board.
+        goTo="bids",
         createdBy="Job Hub (follow-ups)", updatedBy="Job Hub (follow-ups)")
     db.collection("boards").document(board_id).collection("cards").document(cid).set(card)
     return cid

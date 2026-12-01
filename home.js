@@ -152,7 +152,7 @@
       '<button class="md-open" onclick="homeOpen(\'' + k + '\')">' +
         '<span class="md-time">' + esc(x.time) + '</span>' +
         '<span class="md-what"><b>' + esc(x.title) + '</b>' + (line ? '<small>' + esc(line) + '</small>' : '') + '</span>' +
-      '</button></div>' + (x.task ? claudeLine(x, k) : '');
+      '</button></div>' + goLine(x) + (x.task ? claudeLine(x, k) : '');
   }
   // Something for any time: a tick box when this person may tick it off,
   // its kind's colour down the side. `late`: it was due on an earlier day.
@@ -165,7 +165,13 @@
       (x.canTick ? '<input type="checkbox"' + (x.done ? ' checked' : '') + ' onchange="homeTick(\'' + k + '\', this.checked)" ' +
         'aria-label="Done">' : '<span class="cal-todo-dot"></span>') +
       '<button class="cal-todo-t" onclick="homeOpen(\'' + k + '\')">' + esc(x.title) +
-        (line ? '<small>' + line + '</small>' : '') + '</button></div>' + mailLine(x) + pinLine(x) + (x.task ? claudeLine(x, k) : '');
+        (line ? '<small>' + line + '</small>' : '') + '</button></div>' + goLine(x) + mailLine(x) + pinLine(x) + (x.task ? claudeLine(x, k) : '');
+  }
+  // Jonah, 30 Nov 2026: a card like "Hook up Facebook again" takes him to
+  // where in Job Hub that's done, a tap (goto.js; only the place it's about,
+  // never just its job or customer -- those are in its window).
+  function goLine(x) {
+    return x && x.o && window.YDBoards && YDBoards.goLine ? YDBoards.goLine(x.o) : '';
   }
   // A to-do to place a map pin (functions/pins.py): the map, or Claude, a tap.
   function pinLine(x) {
