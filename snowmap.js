@@ -137,15 +137,14 @@
   const canEdit = () => typeof ydCan === 'function' && ydCan('snow', 'change');
 
   // One line for a stop or a card: what is marked, and the hazards by name
-  // (readable with no signal, when the map itself won't load).
+  // (readable with no signal, when the map itself won't load). Kinds only,
+  // never how many shapes: "2 plow" or "1 salt" read as two plow trucks or
+  // one bag of salt (Jonah, 30 Nov: "you dont need to do that"). The card
+  // already shows the drive and walk sq ft.
   function summary(a) {
-    const marks = marksOf(a);
-    if (!marks.length) return '';
-    const count = {};
-    marks.forEach(m => { count[m.kind] = (count[m.kind] || 0) + 1; });
-    const bits = ORDER.filter(k => count[k] && k !== 'hazard' && k !== 'start' && k !== 'push')
-      .map(k => KINDS[k].icon + ' ' + count[k] + ' ' + KINDS[k].name.toLowerCase());
-    return bits.join(' · ');
+    const kinds = new Set(marksOf(a).map(m => m.kind));
+    return ORDER.filter(k => kinds.has(k) && k !== 'hazard' && k !== 'start' && k !== 'push')
+      .map(k => KINDS[k].icon + ' ' + KINDS[k].name).join(' · ');
   }
   function hazards(a) {
     return marksOf(a).filter(m => m.kind === 'hazard').map(m => m.label || 'Hazard');
