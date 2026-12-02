@@ -365,7 +365,8 @@
     if (r.allIn !== r.cents && (r.sur || r.fee || r.tax)) {
       const what = [r.sur ? 'fuel surcharge' : '', r.fee ? 'card fee' : '', r.tax ? 'tax' : ''].filter(Boolean);
       const words = what.length > 1 ? what.slice(0, -1).join(', ') + ' & ' + what[what.length - 1] : what[0];
-      return '<div class="mat-allin muted" title="Its own price ' + e(moneyC(r.cents)) + ' + ' + e(moneyC(r.allIn - r.cents)) + ' of the receipt’s ' + e(words) + '">' + e(moneyC(r.allIn)) + ' with ' + e(words) + '</div>';
+      const parts = [r.sur ? moneyC(r.sur) + ' fuel surcharge' : '', r.fee ? moneyC(r.fee) + ' card fee' : '', r.tax ? moneyC(r.tax) + ' tax' : ''].filter(Boolean);
+      return '<div class="mat-allin muted" title="' + e(moneyC(r.cents) + ' + ' + parts.join(' + ') + ': its share of the receipt’s ' + words) + '">all-in ' + e(moneyC(r.allIn)) + '</div>';
     }
     return '';
   }

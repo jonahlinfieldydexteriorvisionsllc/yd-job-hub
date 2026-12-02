@@ -1954,6 +1954,20 @@
   /* a purchase that was never quoted: a warm tint that works in both themes */
   .row-unquoted { background:#fdf3ea; }
   html[data-night] .row-unquoted { background:#2e2214; }
+  /* Bought against quoted (quoted.js): the box over the purchases, the tags,
+     and the tax, card fee and fuel surcharge lines, shown on what they went on. */
+  .change-tag.co { background:var(--st-info-soft); color:var(--st-info); }
+  .change-tag.more { background:var(--st-due-soft); color:var(--st-due-ink); }
+  .row-feeline td { color:var(--muted); }
+  .row-feeline td.bold { font-weight:500; }
+  .mat-onto, .mat-allin { font-size:12px; font-weight:400; margin-top:2px; }
+  .mat-allin { white-space:nowrap; }
+  .mat-unq { border:1px solid var(--border); border-left:4px solid var(--accent); border-radius:10px; padding:10px 12px; margin-bottom:12px; background:var(--surface); font-size:14px; }
+  .mat-unq.ok { border-left-color:var(--pos); }
+  .mat-unq-list { margin:6px 0 0; padding-left:18px; }
+  .mat-unq-list li { margin:4px 0; overflow-wrap:anywhere; }
+  .mat-unq-co { margin-top:8px; overflow-wrap:anywhere; }
+  .mat-unq-foot { margin-top:6px; font-size:12px; }
 
   /* ---- iPhone status bar ----
      The app runs edge to edge on an iPhone (viewport-fit=cover with a
