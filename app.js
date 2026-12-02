@@ -4208,11 +4208,19 @@ function rmLabor(id) {
 // ═══════════════════════════════════════════════════════════
 // MATERIALS / PURCHASES
 // ═══════════════════════════════════════════════════════════
-function isChangeOrder(itemName) {
-  if (!orderItems.length) return false;
-  const lower = (itemName || '').toLowerCase().trim();
-  return !orderItems.some(qm => { const q = (qm.name || '').toLowerCase().trim(); return q && (q.includes(lower) || lower.includes(q) || sameMaterial(q, lower)); });
+// What the open job bought against what was quoted for it, with its card
+// fees, fuel surcharges and tax on the lines they were charged on
+// (quoted.js). Null without it.
+function quotedRead() {
+  if (!window.YDQuoted) return null;
+  try {
+    return YDQuoted.read({ materials: materials, orderItems: orderItems, additionalCosts: additionalCosts,
+      estimate: window.YDEstimate ? YDEstimate.get() : null, qbInvoiceRef: boardFields.qbInvoiceRef || null });
+  } catch (e) { console.warn('[quoted] not read:', e); return null; }
 }
+// Supplies coming in (or changing) can join more of what was bought to its
+// estimate line.
+document.addEventListener('yd-supplies', () => { if (materials.length && document.getElementById('matTableWrap')) renderMaterials(); });
 // Whether two names are the same material written two ways: most of the
 // first's words (3+ letters) are in the second, plurals included -- "Holland
 // pavers charcoal" is "Holland paver 6x9 charcoal". A receipt's wording never
@@ -4246,20 +4254,26 @@ function renderMaterials() {
   const w = document.getElementById('matTableWrap');
   if (!materials.length) { w.innerHTML = '<p class="empty-msg">No purchases yet.</p>'; }
   else {
-    let h = '<div class="table-wrap"><table><thead><tr><th>Date</th><th>Item</th><th>Qty</th><th>From</th><th>Price</th><th></th></tr></thead><tbody>';
-    materials.forEach(e => {
-      const co = isChangeOrder(e.item);
+    const qr = quotedRead();
+    let h = (qr ? YDQuoted.boxHtml(qr) : '') +
+      '<div class="table-wrap"><table><thead><tr><th>Date</th><th>Item</th><th>Qty</th><th>From</th><th>Price</th><th></th></tr></thead><tbody>';
+    materials.forEach((e, i) => {
+      const r = qr ? qr.rows[i] : null;
+      const cls = !r ? '' : r.kind === 'tax' || r.kind === 'fee' || r.kind === 'surcharge' ? 'row-feeline'
+        : qr.compared && (r.status === 'not' || r.status === 'over') ? 'row-unquoted' : '';
       // Lines that came from a receipt carry its details: the supplier's item
       // number, the unit price, and a way back to the email.
       const mail = /^https:\/\/mail\.google\.com\//.test(String(e.link || '')) ? e.link : '';
-      h += '<tr' + (co ? ' class="row-unquoted"' : '') + '><td>' + fmtDateMD(e.date) + '</td>' +
-        '<td class="bold">' + esc(e.item) + (co ? '<span class="change-tag" title="Advisory — this purchase didn\'t match a quoted item. Verify before treating as a change order.">not quoted?</span>' : '') +
-          (e.itemNo ? ' <span class="muted mat-itemno">#' + esc(e.itemNo) + '</span>' : '') + '</td>' +
+      h += '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td>' + fmtDateMD(e.date) + '</td>' +
+        '<td class="bold">' + esc(e.item) + (qr ? YDQuoted.tagHtml(qr, i) : '') +
+          (e.itemNo ? ' <span class="muted mat-itemno">#' + esc(e.itemNo) + '</span>' : '') +
+          (qr && cls === 'row-feeline' ? YDQuoted.noteHtml(qr, i) : qr && YDQuoted.matchHtml ? YDQuoted.matchHtml(qr, i) : '') + '</td>' +
         '<td>' + (e.qty ? esc(qtyUnitText(e.qty, e.unit)) : '—') +
           (e.unitPrice ? ' <span class="muted">@ ' + fmtMoney(e.unitPrice) + '</span>' : perDayHtml(e)) + '</td>' +
         '<td>' + esc(e.location || '—') +
           (mail ? ' <a class="mat-mail" href="' + esc(mail) + '" target="_blank" rel="noopener" title="Open the receipt email">✉️</a>' : '') + '</td>' +
-        '<td class="bold">' + (e.price ? fmtMoney(e.price) : '—') + '</td>' +
+        '<td class="bold">' + (e.price ? fmtMoney(e.price) : '—') +
+          (qr && cls !== 'row-feeline' ? YDQuoted.noteHtml(qr, i) : '') + '</td>' +
         '<td><button class="remove-btn" onclick="rmMaterial(\'' + ordId(e.id) + '\')">×</button></td></tr>';
     });
     h += '</tbody></table></div>';
@@ -4636,11 +4650,12 @@ function updateSummary() {
   const addOnLines = additionalCosts.length + qbChangesOf(boardFields).length;
   const jobPrice = parseMoney(document.getElementById('jobPrice').value);
   const est = document.getElementById('estimateNumber').value.trim();
-  const coTotal = materials.filter(e => isChangeOrder(e.item)).reduce((s, e) => s + (parseFloat(e.price) || 0), 0);
+  // Bought but not quoted, with its tax and fees (quoted.js).
+  const coTotal = window.YDQuoted ? YDQuoted.notQuotedCents(quotedRead()) / 100 : 0;
 
   document.getElementById('summaryGrid').innerHTML = [
     { label: 'Total Labor', value: fmtHrsMin(totalHrs), sub: laborWorkerCount() + ' worker' + (laborWorkerCount() !== 1 ? 's' : ''), cls: '' },
-    { label: 'Total Materials', value: fmtMoney(totalMat), sub: coTotal > 0 ? fmtMoney(coTotal) + ' unquoted' : materials.length + ' purchases', cls: '' },
+    { label: 'Total Materials', value: fmtMoney(totalMat), sub: coTotal > 0 ? fmtMoney(coTotal) + ' not quoted (tax in)' : materials.length + ' purchases', cls: '' },
     { label: 'Add-ons Billed', value: fmtMoney(totalAddCost), sub: addOnLines + ' line' + (addOnLines !== 1 ? 's' : ''), cls: '' },
     { label: 'Job Price', value: jobPrice > 0 ? fmtMoney(jobPrice) : '—', sub: est ? 'Est #' + est : 'No estimate #', cls: 'accent-top' },
   ].map(c => '<div class="summary-card ' + c.cls + '"><div class="summary-label">' + c.label + '</div><div class="summary-value">' + c.value + '</div><div class="summary-sub">' + c.sub + '</div></div>').join('');

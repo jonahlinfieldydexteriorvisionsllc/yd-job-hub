@@ -401,6 +401,84 @@
     return info;
   }
 
+  // What a material's name asks for, read once for every item it is held up
+  // to (match, likeness): its words, sizes, maker, describing words and the
+  // word for what it IS.
+  function wanting(name) {
+    const wantSpecs = specs(bare(name));
+    const want = words(wantSpecs.rest);
+    const wantSpecN = Object.keys(wantSpecs.m).length + (wantSpecs.sizes.length ? 1 : 0);
+    // Who makes it, the describing words ("kit": the fire pit kit, not its
+    // coping) and the words of his notes ("— Beige", "(behind wall)"):
+    // never needed, but they choose between items that all fit.
+    const maker = makerWords(name);
+    const optional = w => FILLER.indexOf(w) !== -1 || maker.indexOf(w) !== -1;
+    const choosing = [];
+    want.filter(optional).concat(words(specs(name).rest).filter(w => want.indexOf(w) === -1))
+      .forEach(w => { if (choosing.indexOf(w) === -1) choosing.push(w); });
+    // What it is: the last word that is more than a describing word or a
+    // maker (sand, mulch, fabric, blanket). It counts double, and is always
+    // needed; describing words and makers a quarter.
+    const real = want.filter(w => !optional(w));
+    const head = (real.length ? real : want)[(real.length ? real : want).length - 1];
+    const weight = w => w === head ? 2 : optional(w) ? 0.25 : 1;
+    const total = want.reduce((s, w) => s + weight(w), 0);
+    return { want, wantSpecs, wantSpecN, maker, optional, choosing, head, weight, total };
+  }
+  // How well one item fits what a name asks for (wanting), or null when it
+  // doesn't: another maker's, too few of the words without the word for what
+  // it is, or a size that disagrees. rank: the score match() sorts by.
+  function fits(w, it) {
+    if (!w.want.length) return null;
+    const info = itemInfo(it);
+    // Another maker's: a Belgard paver is not the Rochester one he named.
+    if (w.maker.length && info.maker.length && !info.maker.some(x => w.maker.indexOf(x) !== -1)) return null;
+    let got = 0, exact = true, headC = 0;
+    w.want.forEach((x, i) => {
+      let c = credit(x, info.words);
+      if (!c.exact && runTogether(w.want, i, info.words)) c = { c: 1, exact: true };
+      got += c.c * w.weight(x);
+      if (x === w.head) headC = c.c;
+      if (!c.exact && (x === w.head || !w.optional(x))) exact = false;
+    });
+    if (!got) return null;
+    const score = got / w.total;
+    if (score < 0.5 && headC < 0.7) return null;
+    const fit = specFit(w.wantSpecs, info.specs);
+    if (fit < 0) return null;                   // 4x50 is not 8x112.5
+    return { info, exact, headC, score, fit, rank: score + fit * 0.15 + (isHeadOf(it.name, w.head) ? 0.2 : 0) };
+  }
+  // How alike a name and one thing written another way are: match()'s own
+  // score (sizes and the word for what it is in), null when they aren't the
+  // same thing. it: {id, name, also} -- one name of an estimate line, or its
+  // Supplies item with what that is also called (quoted.js: what was bought
+  // against what was quoted). headC: how well the word for what it is was
+  // there.
+  const wantKept = new Map();   // name -> wanting(name): one bought line is held up to every line of its estimate
+  function likeness(name, it) {
+    const key = String(name || '');
+    let w = wantKept.get(key);
+    if (!w) { if (wantKept.size > 2000) wantKept.clear(); w = wanting(key); wantKept.set(key, w); }
+    const f = it && it.name ? fits(w, it) : null;
+    return f ? { rank: f.rank, score: f.score, headC: f.headC } : null;
+  }
+  // Whether a name's thing is in some words -- a change order's "Installation
+  // of 1.25 cubic yards of red dyed mulch" has the red mulch bought for it:
+  // the word for what it is there, and most of the words.
+  function saidIn(name, text) {
+    const w = wanting(name);
+    if (!w.want.length || !String(text || '').trim()) return false;
+    const have = words(specs(String(text)).rest);
+    let got = 0, headC = 0;
+    w.want.forEach((x, i) => {
+      let c = credit(x, have);
+      if (!c.exact && runTogether(w.want, i, have)) c = { c: 1 };
+      got += c.c * w.weight(x);
+      if (x === w.head) headC = c.c;
+    });
+    return headC >= 0.7 && got / w.total >= 0.5;
+  }
+
   // { sure: {id, qty, unit, by} | null, options: [id, ...] } for a material
   // {name, qty, unit}. cat: YDSupplies.catalog(). skip: kinds never offered
   // (tools). Priced items only where prices can be seen.
@@ -414,8 +492,8 @@
     const usable = it => it && skip.indexOf(it.category) === -1 &&
       (!seesPrices || (cat.prices[it.id] && num(cat.prices[it.id].cents) > 0));
     const key = keyOf(m.name);
-    const wantSpecs = specs(bare(m.name));
-    const want = words(wantSpecs.rest);
+    const w = wanting(m.name);
+    const want = w.want;
     if (!want.length) return out;
     // "Grass seed" that names no seed is his usual one (below), whatever was
     // picked for those words on some job before.
@@ -427,47 +505,16 @@
       out.sure = { id: mine, qty: f ? f.qty : null, unit: f ? f.unit : '', by: 'yours', unitOff: !f };
       return out;
     }
-    const wantSpecN = Object.keys(wantSpecs.m).length + (wantSpecs.sizes.length ? 1 : 0);
-    // Who makes it, the describing words ("kit": the fire pit kit, not its
-    // coping) and the words of his notes ("— Beige", "(behind wall)"):
-    // never needed, but they choose between items that all fit.
-    const maker = makerWords(m.name);
-    const optional = w => FILLER.indexOf(w) !== -1 || maker.indexOf(w) !== -1;
-    const choosing = [];
-    want.filter(optional).concat(words(specs(m.name).rest).filter(w => want.indexOf(w) === -1))
-      .forEach(w => { if (choosing.indexOf(w) === -1) choosing.push(w); });
-    // What it is: the last word that is more than a describing word or a
-    // maker (sand, mulch, fabric, blanket). It counts double, and is always
-    // needed; describing words and makers a quarter.
-    const real = want.filter(w => !optional(w));
-    const head = (real.length ? real : want)[(real.length ? real : want).length - 1];
-    const weight = w => w === head ? 2 : optional(w) ? 0.25 : 1;
-    const total = want.reduce((s, w) => s + weight(w), 0);
     const scored = [];
     Object.values(cat.items).forEach(it => {
       if (!usable(it)) return;
-      const info = itemInfo(it);
-      // Another maker's: a Belgard paver is not the Rochester one he named.
-      if (maker.length && info.maker.length && !info.maker.some(w => maker.indexOf(w) !== -1)) return;
-      let got = 0, exact = true, headC = 0;
-      want.forEach((w, i) => {
-        let c = credit(w, info.words);
-        if (!c.exact && runTogether(want, i, info.words)) c = { c: 1, exact: true };
-        got += c.c * weight(w);
-        if (w === head) headC = c.c;
-        if (!c.exact && (w === head || !optional(w))) exact = false;
-      });
-      if (!got) return;
-      const score = got / total;
-      if (score < 0.5 && headC < 0.7) return;
-      const fit = specFit(wantSpecs, info.specs);
-      if (fit < 0) return;                      // 4x50 is not 8x112.5
+      const f = fits(w, it);
+      if (!f) return;
       const p = pack(it, cat.prices && cat.prices[it.id]);
       // Every real word spelled out, and every size he gave the item's own.
-      scored.push({ it: it, full: exact && fit === wantSpecN, pack: p, fam: famOf(it),
-                    pick: choosing.filter(w => credit(w, info.words).exact).length,
-                    score: score + fit * 0.15 + (isHeadOf(it.name, head) ? 0.2 : 0),
-                    extra: info.words.length - want.length });
+      scored.push({ it: it, full: f.exact && f.fit === w.wantSpecN, pack: p, fam: famOf(it),
+                    pick: w.choosing.filter(x => credit(x, f.info.words).exact).length,
+                    score: f.rank, extra: f.info.words.length - want.length });
     });
     // Best first -- among the ones that fit, the one his maker and notes name;
     // the same product in several bag sizes, biggest bag first.
@@ -619,5 +666,5 @@
                      oneEach: u => ONE_EACH.indexOf(unitKey(u)) !== -1,
                      pack: pack, packFromName: packFromName, partByKind: partByKind, readsAsWork: readsAsWork,
                      plainSeed: plainSeed, isGrassSeed: isGrassSeed, famOf: famOf, biggestBag: biggestBag,
-                     usualSeed: usualSeed, namedIn: namedIn };
+                     usualSeed: usualSeed, namedIn: namedIn, likeness: likeness, saidIn: saidIn };
 })();
