@@ -58,7 +58,11 @@
 
   // An extra on the account's prices that is salt charged each time it goes
   // down, and the first of them.
-  const isSaltApp = x => !!x && x.per === 'application' && /salt/i.test(String(x.name || ''));
+  // A price set for a salt-only visit itself ("Salt-only visit under 2\""
+  // on a facilities contract): what a salt-only visit bills, never charged
+  // on top of a plowed one.
+  const isSaltOnlyExtra = x => !!x && /salt[\s-]*only/i.test(String(x.name || ''));
+  const isSaltApp = x => !!x && x.per === 'application' && /salt/i.test(String(x.name || '')) && !isSaltOnlyExtra(x);
   const saltAppExtra = p => (((p && p.extras) || []).find(isSaltApp)) || null;
   // Whether the crew salt here: 'none', 'regular', 'paw', or '' when nobody
   // has said (an account from before this was asked).
@@ -110,13 +114,36 @@
   // priced.
   function saltPerApplication(id) {
     const p = pricing[id], a = accounts[id] || {};
-    const list = ((p && p.extras) || []).filter(x => x && x.per === 'application' && /salt/i.test(String(x.name || '')) &&
-      typeof x.cents === 'number' && x.cents > 0);
+    const list = ((p && p.extras) || []).filter(x => isSaltApp(x) && typeof x.cents === 'number' && x.cents > 0);
     if (!list.length) return null;
     const paw = x => /paw/i.test(String(x.name || ''));
     const hit = list.find(x => paw(x) === !!a.pawSalt) || list[0];
     return hit.cents;
   }
+
+  // What a salt-only visit bills: the salt and nothing else -- no plowing,
+  // no labor (Jonah, 1 Dec 2026: "salt only visits are billed for just the
+  // price of salt"). A price set for a salt-only visit itself first, then
+  // the salt charged each time it goes down, then the part of the visit
+  // price that is salt. In cents, or null when the account has no salt price.
+  function saltOnlyPrice(id) {
+    const p = pricing[id], a = accounts[id] || {};
+    if (!p) return null;
+    const own = (p.extras || []).filter(x => isSaltOnlyExtra(x) && typeof x.cents === 'number' && x.cents > 0);
+    if (own.length) {
+      const paw = x => /paw/i.test(String(x.name || ''));
+      return (own.find(x => paw(x) === !!a.pawSalt) || own[0]).cents;
+    }
+    const app = saltPerApplication(id);
+    if (app) return app;
+    const pr = p.pricing;
+    const part = pr && pr.salt && pr.salt.included ? (pr.salt.portionCents || 0) : 0;
+    return part > 0 ? part : null;
+  }
+  // On the salt-only route: salted on a salt-only run, when it snows under
+  // 1" (his email to the snow customers, 1 Dec 2026). Only a property that
+  // gets salt.
+  const onSaltRoute = a => !!(a && a.saltRoute === true && ['regular', 'paw'].indexOf(saltKindOf(a)) !== -1);
 
   // What one visit bills. The single place this is worked out -- storm billing,
   // the route screen and the reports all call this, so they cannot disagree.
@@ -124,8 +151,16 @@
   // charged so much each time it is salted is charged then, and only then
   // (Jonah, 10 Nov 2026: "we need that on there" -- it was recorded on the
   // account since 15 Oct and never billed).
-  function priceVisit(id, inches, minutesOnSite, crewSize, salted) {
+  // opts.saltOnly: a salt-only visit (storm.js "Salt only — no plowing"):
+  // its salt price alone (saltOnlyPrice), nothing when no salt went down,
+  // null when the account has no salt price.
+  function priceVisit(id, inches, minutesOnSite, crewSize, salted, opts) {
     const p = pricing[id];
+    if (opts && opts.saltOnly) {
+      const c = salted === false ? 0 : saltOnlyPrice(id);
+      if (c == null) return null;
+      return { plowCents: 0, saltCents: c, saltAppCents: c, laborCents: 0, manHours: 0, totalCents: c, saltOnly: true };
+    }
     if (!p || !p.pricing) return null;
     const pr = p.pricing;
 
@@ -329,6 +364,7 @@
           (a.minTriggerInches > 1 ? '<span class="snow-tag trigger">' + a.minTriggerInches + '"+ only</span>' : '') +
           // Gone back to during a storm (storm.js Go back box).
           (a.reclear === true ? '<span class="snow-tag keepopen" title="Kept open during a storm: the crew goes back each time it reaches its trigger">↩ keep open</span>' : '') +
+          (onSaltRoute(a) ? '<span class="snow-tag saltroute" title="Salted on a salt-only run, when it snows under 1 inch">salt-only route</span>' : '') +
           (a.lat == null ? '<span class="snow-tag nolocation" title="Not found on the map yet, so it goes at the end of the route">no location</span>' : '') +
           holdTag(a) +
           // No map knows the address: place it by hand (pinplace.js).
@@ -432,6 +468,8 @@
     refreshPricing,
     priceVisit,
     saltPerApplication,
+    saltOnlyPrice,
+    onSaltRoute,
     saltKindOf,
     saltAsNeeded,
     saltTag,
@@ -863,9 +901,11 @@
     // route -- left unset ('') on an account nobody has said for yet.
     set('sfSaltKind', saltKindOf(a));
     tick('sfSaltAsNeeded', !!(a && a.saltAsNeeded === true));
+    tick('sfSaltRoute', !!(a && a.saltRoute === true));
     // How their bills go (snowbills.js).
     set('sfBillOn', p && p.billOn === 'site' ? 'site' : '');
     set('sfBillSite', p && p.billSite);
+    tick('sfNoTrip', !!(p && p.noTrip === true));
     const app = saltAppExtra(p);
     set('sfSaltApp', app && dollars(app.cents));
 
@@ -907,6 +947,8 @@
     // doesn't bring back a tick nobody sees now.
     const needed = document.getElementById('sfSaltAsNeeded');
     if (needed && kind === 'none') needed.checked = false;
+    const route = document.getElementById('sfSaltRoute');
+    if (route && kind === 'none') route.checked = false;
     snowFormToggle();
   };
 
@@ -963,8 +1005,9 @@
       labor: checked('sfNoLabor') ? null : money('sfLabor'), perInchOn: checked('sfPerInchOn'),
       t13: money('sfT13'), t46: money('sfT46'), t6: money('sfT6'), t9: money('sfT9'),
       perInchAmt: money('sfPerInchAmt'), perInchAbove: parseInt(val('sfPerInchAbove'), 10) || 3, saltAmt: money('sfSaltAmt'),
-      saltKind: val('sfSaltKind'), saltApp: money('sfSaltApp'), saltAsNeeded: checked('sfSaltAsNeeded'),
+      saltKind: val('sfSaltKind'), saltApp: money('sfSaltApp'), saltAsNeeded: checked('sfSaltAsNeeded'), saltRoute: checked('sfSaltRoute'),
       billOn: val('sfBillOn') === 'site' ? 'site' : '', billSite: val('sfBillSite').trim().slice(0, 120),
+      noTrip: checked('sfNoTrip'),
     };
     const mySeq = formSeq;
 
@@ -1054,6 +1097,9 @@
       pawSalt: form.saltKind === 'paw',
       // Salt only when it is needed: only said for a property that gets salt.
       saltAsNeeded: (form.saltKind === 'regular' || form.saltKind === 'paw') && !!form.saltAsNeeded,
+      // On the salt-only route (a salt-only run takes it): public, as the
+      // route is the crew's.
+      saltRoute: (form.saltKind === 'regular' || form.saltKind === 'paw') && !!form.saltRoute,
     };
     // No salt means nothing charged for it.
     const salts = form.saltKind !== 'none';
@@ -1070,6 +1116,9 @@
       // when not: the save is merged, and a key left out kept the old one.
       billOn: form.billOn || null,
       billSite: form.billOn ? (form.billSite || null) : null,
+      // No trip charge when the crew find it already cleared (storm.js):
+      // true, or null -- written every save, for the same reason.
+      noTrip: form.noTrip ? true : null,
       laborRateCents: form.labor,
       pricing: {
         mode: form.perInchOn ? 'tieredPlusPerInch' : 'tiered',
@@ -1135,6 +1184,7 @@
     out['Salt each time'] = app ? C.money(app.cents) : 'off';
     out['Labor rate per hour'] = typeof (p && p.laborRateCents) === 'number' ? C.money(p.laborRateCents) : 'not set';
     out['Billed'] = p && p.billOn === 'site' ? 'on their own website' + (p.billSite ? ' (' + p.billSite + ')' : '') : 'QuickBooks, every two weeks';
+    out['Trip charge when already cleared'] = p && p.noTrip === true ? 'none' : 'yes';
     return out;
   }
   function logRates(name, id, was, now, isNew) {

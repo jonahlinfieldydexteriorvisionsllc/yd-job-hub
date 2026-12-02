@@ -62,6 +62,12 @@
         (by[c].lbs.length ? ' — ' + by[c].lbs.join(', ') : ''),
     }));
   }
+  // A trip charge: a property already cleared when the crew got there
+  // (storm.js "Already cleared"), billed the drive and nothing else. No
+  // depth, no time on site: it isn't a visit in any count of visits.
+  const isTrip = l => !!l && l.kind === 'trip';
+  // A skipped stop that was already cleared: its trip charge is a line.
+  const clearedSkip = x => !!x && x.reason === 'Already cleared';
   const saltNote = l => (l.saltLbs != null && count(l.saltLbs) > 0) ? ' — ' + count(l.saltLbs).toLocaleString('en-US') + ' lb'
     : l.saltBags ? ' — ' + l.saltBags + ' bags' : '';
 
@@ -317,7 +323,7 @@
               (b ? b.lines.length + (b.lines.length === 1 ? ' visit · ' : ' visits · ') + b.crewHours + ' crew hrs · ' +
                    money(b.totalCents) + (b.saltCents ? ' (salt ' + money(b.saltCents) + ')' : '')
                  : 'billing not available') +
-              (b && b.skipped && b.skipped.length ? ' · ' + b.skipped.length + ' skipped' : '') +
+              (b && b.skipped && b.skipped.filter(x => !clearedSkip(x)).length ? ' · ' + b.skipped.filter(x => !clearedSkip(x)).length + ' skipped' : '') +
             '</div>' +
             // Billed with everyone's other visits every two weeks (snowbills.js;
             // Jonah, 30 Nov 2026), not storm by storm: where its visits stand.
@@ -402,13 +408,18 @@
         const ls = byAccount[aid];
         const total = ls.reduce((t, l) => t + l.totalCents, 0);
         return '<tr><td class="bold">' + esc(accountName(aid)) + '</td>' +
-          '<td>' + ls.length + '</td>' +
+          '<td>' + ls.filter(l => !isTrip(l)).length + (ls.some(isTrip) ? ' <span class="muted">+ trip</span>' : '') + '</td>' +
           // Escaped: depths come from crew phones (see count() above). Each
           // one opens the fix for that visit, for whoever may change bills.
-          '<td>' + ls.map(l => (canFix
-            ? '<button class="link-btn" title="Fix this visit" onclick="fixVisitForm(\'' + sid(id) + '\', \'' + sid(l.accountId) + '\', ' +
-                (count(l.pass) || 1) + ')">' + esc(l.inches) + '"' + (l.fixedAt ? ' ✏️' : '') + '</button>'
-            : esc(l.inches) + '"' + (l.fixedAt ? ' ✏️' : ''))).join(', ') + '</td>' +
+          '<td>' + ls.map(l => {
+            // A trip charge has no depth to fix: Don't bill on Snow → Bills takes it off.
+            if (isTrip(l)) return '<span class="muted" title="Already cleared when the crew got there">trip charge ' + money(l.totalCents) + '</span>';
+            const words = esc(count(l.inches)) + '"' + (l.saltOnly ? ' salt only' : '') + (l.fixedAt ? ' ✏️' : '');
+            return canFix
+              ? '<button class="link-btn" title="Fix this visit" onclick="fixVisitForm(\'' + sid(id) + '\', \'' + sid(l.accountId) + '\', ' +
+                  (count(l.pass) || 1) + ')">' + words + '</button>'
+              : words;
+          }).join(', ') + '</td>' +
           '<td>' + ls.reduce((t, l) => t + l.minutes, 0) + ' min</td>' +
           '<td>' + money(ls.reduce((t, l) => t + l.plowCents, 0)) + '</td>' +
           // The salt and how many times it went down.
@@ -472,7 +483,9 @@
   // since, or a request pointing at a different customer's stop, is refused.
   // saltLbs: the salt used, in pounds (a number), or undefined to leave it as
   // it is. Salt is a figure on the record, never what a visit is charged by.
-  async function fixVisit(id, stopId, inches, saltLbs, by, expect) {
+  // only: true / false to make it a salt-only visit or a plowed one
+  // (billed just the salt, or as plowed); left out, it stays as it was.
+  async function fixVisit(id, stopId, inches, saltLbs, by, expect, only) {
     if (!ydCan('billing', 'change')) throw new Error('Changing a bill needs Billing access');
     const s = storms[id];
     if (!s) throw new Error('That storm is not closed');
@@ -523,6 +536,12 @@
         const lines = b.lines.slice();
         const i = lines.findIndex(l => l.accountId === accountId && (count(l.pass) || 1) === pass);
         const old = i === -1 ? null : lines[i];
+        // A trip charge isn't a visit with figures: nothing was done there.
+        if (isTrip(old) || (stop.skipped && stop.skipReason === 'Already cleared')) {
+          throw new Error('That was already cleared when the crew got there — no visit to fix. ' +
+            'A trip charge on it comes off with Don’t bill on Snow → Bills (or in QuickBooks once it’s on a sent bill)');
+        }
+        const onlyNow = only === undefined || only === null ? !!(old ? old.saltOnly : stop.saltOnly) : !!only;
         const at = new Date().toISOString();
         const was = old ? { inches: old.inches, saltBags: old.saltBags == null ? null : old.saltBags,
                             saltLbs: old.saltLbs == null ? null : old.saltLbs, totalCents: count(old.totalCents) } : null;
@@ -530,7 +549,7 @@
         // Salt went down on this visit (pounds, or bags on an older storm).
         const salted = salt != null ? count(salt) > 0 : count(stop.saltBags) > 0;
         let line;
-        if (old && count(old.inches) === inches) {
+        if (old && count(old.inches) === inches && !!old.saltOnly === onlyNow) {
           // Only the salt changed. The plowing stays as it was billed --
           // re-pricing would move it to whatever the customer's price is
           // today. Salt charged each time it goes down comes off when the
@@ -556,15 +575,18 @@
             Object.assign(extra, { accountId: accountId, pass: pass, minutes: mins, onSiteMinutes: onSite, pausedMinutes: paused,
                                    arrivedAt: stop.arrivedAt || null, departedAt: stop.departedAt || null });
           }
-          const p = YDSnow.priceVisit(accountId, inches, mins, s.crewSize, salted);
-          if (!p) throw new Error('No price for ' + accountName(accountId) + ' — check their pricing on the Snow tab');
+          const p = YDSnow.priceVisit(accountId, inches, mins, s.crewSize, salted, { saltOnly: onlyNow });
+          if (!p) {
+            throw new Error(onlyNow ? 'Add a “Charged each time it’s salted” price for ' + accountName(accountId) + ' first — a salt-only visit bills just that'
+              : 'No price for ' + accountName(accountId) + ' — check their pricing on the Snow tab');
+          }
           // Worked out at the customer's price today, so the rate printed
           // beside the labour line is today's too.
           const rate = (YDSnow.pricing()[accountId] || {}).laborRateCents;
           line = Object.assign({}, old || extra, {
             inches: inches, saltLbs: salt, laborRateCents: rate != null ? rate : null,
             manHours: p.manHours, plowCents: p.plowCents, saltCents: p.saltCents, saltAppCents: p.saltAppCents || 0,
-            laborCents: p.laborCents, totalCents: p.totalCents,
+            laborCents: p.laborCents, totalCents: p.totalCents, saltOnly: onlyNow || null,
             fixedAt: at, fixedBy: by || '', was: was,
           });
         }
@@ -593,7 +615,7 @@
                    numbered: (b.invoiceNos || {})[accountId] || null,
                    // The two-week bill it went on, if any (snowbills.js).
                    onBill: window.YDSnowBills ? YDSnowBills.billWords(id, stopId) : '' };
-        return [patch, { inchesCleared: inches, saltLbs: salt, fixedAt: at, fixedBy: by || '' }];
+        return [patch, { inchesCleared: inches, saltLbs: salt, saltOnly: onlyNow || null, fixedAt: at, fixedBy: by || '' }];
       });
     } catch (e) {
       if (e && e.message && !e.code) throw e;          // our own refusal, said as it is
@@ -631,6 +653,7 @@
         '<div class="field"><span class="label">Salt used (lbs)</span><input id="fvSalt" inputmode="decimal" value="' +
           (l.saltLbs != null ? count(l.saltLbs) : '') + '" placeholder="' + (l.saltBags != null ? count(l.saltBags) + ' bags before' : '') + '"></div>' +
       '</div>' +
+      '<label class="chk mt"><input type="checkbox" id="fvOnly"' + (l.saltOnly ? ' checked' : '') + '> Salt only — no plowing (billed just the salt)</label>' +
       '<div class="hint">The charge is worked out again from ' + esc(accountName(accountId)) + '’s pricing as it is today.</div>' +
       '<div class="field-actions"><button class="btn btn-filled btn-sm" onclick="saveVisitFix(\'' + sid(id) + '\', \'' + sid(accountId) + '\', ' + pass + ')">Save</button>' +
         '<button class="btn btn-sm" onclick="document.getElementById(\'stormFixArea\').innerHTML=\'\'">Cancel</button></div>' +
@@ -641,11 +664,12 @@
     const saltEl = document.getElementById('fvSalt');
     // Left empty: the salt stays as it is.
     const salt = saltEl && saltEl.value.trim() !== '' ? parseFloat(saltEl.value) : undefined;
+    const onlyEl = document.getElementById('fvOnly');
     if (isNaN(inches) || (salt !== undefined && isNaN(salt))) { showToast('Put in numbers'); return; }
     try {
       const me = (window.YDAuth && window.YDAuth.user) || {};
       const r = await fixVisit(id, stopIdOf(accountId, pass), Math.round(inches * 10) / 10,
-                               salt === undefined ? undefined : Math.round(salt), me.uid || '');
+                               salt === undefined ? undefined : Math.round(salt), me.uid || '', undefined, onlyEl ? onlyEl.checked : undefined);
       await stormDetail(id);
       // Kept on screen, not only in a passing message: an invoice already in
       // QuickBooks has to be changed there by hand.
@@ -750,6 +774,20 @@
         // and without the accumulation -- the depth cleared follows, and
         // printing both reads like a mistake.
         const day = stormDay(s);
+        const at = l.arrivedAt && window.YDSnowBills ? YDSnowBills.timeWords(l.arrivedAt) : '';
+        if (isTrip(l)) {
+          rows.push([invoiceNo, q(name), date, due, q('Snow Removal'),
+                     q('Trip charge ' + day + (at ? ' — our crew arrived ' + at + ' and it was already cleared' : ' — already cleared when our crew arrived')),
+                     1, (count(l.totalCents) / 100).toFixed(2), (count(l.totalCents) / 100).toFixed(2)].join(','));
+          return;
+        }
+        if (l.saltOnly) {
+          rows.push([invoiceNo, q(name), date, due, q('Salt'),
+                     q('Salt-only visit ' + day + (l.pass > 1 ? ' (pass ' + l.pass + ')' : '') + (at ? ' — arrived ' + at : '') +
+                       (count(l.inches) > 0 ? ' — ' + count(l.inches) + '" of snow' : '') + saltNote(l)),
+                     1, (count(l.totalCents) / 100).toFixed(2), (count(l.totalCents) / 100).toFixed(2)].join(','));
+          return;
+        }
         const visit = 'Snow removal ' + day + (l.pass > 1 ? ' (pass ' + l.pass + ')' : '') +
                       (l.arrivedAt && window.YDSnowBills ? ' — arrived ' + YDSnowBills.timeWords(l.arrivedAt) : '') +
                       ' — ' + l.inches + '" cleared';
@@ -786,7 +824,7 @@
                      (l.laborCents / 100).toFixed(2)].join(','));
         }
       });
-      saltGroups(byAccount[aid]).forEach(g => {
+      saltGroups(byAccount[aid].filter(l => !isTrip(l) && !l.saltOnly)).forEach(g => {
         rows.push([invoiceNo, q(name), date, due, q('Salt'), q(g.words),
                    g.n, (g.cents / 100).toFixed(2), (g.cents * g.n / 100).toFixed(2)].join(','));
       });
@@ -821,8 +859,9 @@
     b.lines.forEach(l => { (byAccount[l.accountId] = byAccount[l.accountId] || []).push(l); });
     Object.keys(byAccount).sort((x, y) => accountName(x).localeCompare(accountName(y))).forEach(aid => {
       const ls = byAccount[aid];
-      lines.push(accountName(aid) + ' — ' + ls.length + ' visit' + (ls.length > 1 ? 's' : '') +
-                 ' — ' + money(ls.reduce((t, l) => t + l.totalCents, 0)));
+      const n = ls.filter(l => !isTrip(l)).length, trips = ls.length - n;
+      lines.push(accountName(aid) + ' — ' + [n ? n + ' visit' + (n > 1 ? 's' : '') : '', trips ? trips + ' trip charge' + (trips > 1 ? 's' : '') : '']
+                   .filter(Boolean).join(', ') + ' — ' + money(ls.reduce((t, l) => t + l.totalCents, 0)));
     });
     // Worked out here when it was not stored, rather than shown as a gap.
     const perHour = b.revenuePerCrewHourCents != null ? b.revenuePerCrewHourCents
@@ -857,6 +896,12 @@
           visits: 0, minutes: 0, crewMinutes: 0, plow: 0, salt: 0, labor: 0, total: 0,
           bags: 0, lbs: 0, storms: {},
         };
+        if (isTrip(l)) {
+          a.trips = (a.trips || 0) + 1;
+          a.total += count(l.totalCents);
+          a.storms[id] = true;
+          return;
+        }
         a.visits++;
         a.minutes += l.minutes;
         a.crewMinutes += l.minutes * crew;
@@ -867,7 +912,7 @@
         a.lbs += count(l.saltLbs);
         a.storms[id] = true;
       });
-      (b.skipped || []).forEach(s => {
+      (b.skipped || []).filter(s => !clearedSkip(s)).forEach(s => {
         const a = acc[s.accountId] = acc[s.accountId] || {
           visits: 0, minutes: 0, crewMinutes: 0, plow: 0, salt: 0, labor: 0, total: 0,
           bags: 0, lbs: 0, storms: {}, skips: 0,
@@ -935,7 +980,8 @@
       const weak = ph > 0 && ph < best * 0.5;      // less than half the best earner
       return '<tr' + (weak ? ' class="weak-earner"' : '') + '>' +
         '<td class="bold">' + esc(accountName(id)) + '</td>' +
-        '<td>' + a.visits + (a.skips ? ' <span class="muted">(' + a.skips + ' skipped)</span>' : '') + '</td>' +
+        '<td>' + a.visits + (a.skips ? ' <span class="muted">(' + a.skips + ' skipped)</span>' : '') +
+          (a.trips ? ' <span class="muted">+ ' + a.trips + ' trip charge' + (a.trips === 1 ? '' : 's') + '</span>' : '') + '</td>' +
         '<td>' + Object.keys(a.storms).length + '</td>' +
         '<td>' + Math.round(a.minutes) + ' min</td>' +
         '<td>' + (a.crewMinutes / 60).toFixed(1) + '</td>' +
@@ -989,7 +1035,9 @@
       if (!b || !s || !Array.isArray(b.lines)) return;
       const d = stormStart(s);
       const date = d.getTime() ? d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') : '';
-      b.lines.forEach(l => out.push({
+      // A trip charge or a salt-only visit says nothing about how long a
+      // depth takes to clear or what it bills: left out of the numbers.
+      b.lines.filter(l => l && !isTrip(l) && !l.saltOnly).forEach(l => out.push({
         stormId: id, date: date, season: seasonOf(s), crew: s.crewSize || null, accountId: l.accountId, pass: l.pass || 1,
         minutes: count(l.minutes), inches: l.inches == null ? null : count(l.inches),
         saltLbs: l.saltLbs == null ? null : count(l.saltLbs), cents: count(l.totalCents),

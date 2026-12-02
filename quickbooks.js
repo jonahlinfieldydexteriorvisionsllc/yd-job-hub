@@ -29,6 +29,7 @@
     ['plow', 'Snow removal', 'The plowing line'],
     ['salt', 'Salt', 'The salt line, where salt is part of the rate'],
     ['labor', 'Labor', 'The hourly line'],
+    ['trip', 'Trip charge', 'A property already cleared when the crew got there — goes as Snow removal if left empty'],
   ];
 
   let state = null;        // last status from the server

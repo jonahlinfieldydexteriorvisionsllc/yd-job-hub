@@ -1441,6 +1441,7 @@
         <div class="field" id="sfBillSiteRow" hidden><span class="label">Which website</span>
           <input id="sfBillSite" autocomplete="off" placeholder="e.g. their facilities company's site"></div>
       </div>
+      <label class="chk"><input type="checkbox" id="sfNoTrip"> No trip charge when the crew find it already cleared</label>
 
       <div class="form-section-label">Pricing</div>
       <div class="grid g4">
@@ -1475,6 +1476,7 @@
       <div class="hint" id="sfSaltHint"></div>
       <div id="sfSaltCharge" hidden>
         <label class="chk mt"><input type="checkbox" id="sfSaltAsNeeded" onchange="snowFormToggle()"> Only when it’s needed (icy after plowing) — not every visit</label>
+        <label class="chk mt"><input type="checkbox" id="sfSaltRoute"> On the salt-only route — salted when it snows under 1", billed just the salt (the price charged each time it’s salted, below)</label>
         <div class="field"><span class="label">Charged each time it's salted</span>
           <input id="sfSaltApp" inputmode="decimal" placeholder="$35">
           <div class="hint">Added to a visit only when the crew put salt down there.</div>

@@ -6884,3 +6884,28 @@ html[data-night] #stormWrap .storm-clockback { border-color:var(--brand-2); }
 .sb-hist > span:first-child { flex:1 1 240px; min-width:0; overflow-wrap:anywhere; }
 .sb-hist-acts { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
 .sb-hist .btn, .sb-hist .link-btn { min-height:44px; }
+
+/* Already cleared when the crew got there (storm.js skipCleared): first of
+   the skip reasons, across the row, since it is the one that bills. */
+#stormWrap .stop-actions .skip-why-btn.skip-cleared { grid-column:1 / -1; display:flex; flex-direction:column; align-items:center; gap:2px;
+                                                     border-color:var(--brand); }
+#stormWrap .skip-cleared small { font-size:12px; font-weight:500; color:var(--muted); }
+#stormWrap .stop-undo-row { flex-wrap:wrap; gap:8px; }
+/* Plowed or salt only, on a stop being worked (storm.js visitKindPart). */
+#stormWrap .visit-kind { display:grid; grid-template-columns:1fr 1fr; gap:8px; width:100%; margin:0 0 12px; }
+#stormWrap .visit-kind-btn { min-height:48px; padding:6px 10px; border-radius:10px; border:2px solid var(--border-strong);
+                             background:var(--surface); color:var(--text); font:inherit; font-size:15px; font-weight:700; cursor:pointer; }
+#stormWrap .visit-kind-btn.on { background:var(--brand); border-color:var(--brand); color:#fff; }
+html[data-night] #stormWrap .visit-kind-btn.on { background:var(--accent); border-color:var(--accent); color:#1a1208; }
+/* A salt-only visit's depths: four chips, "Same as last stop" under them. */
+#stormWrap .inch-chips.few { grid-template-columns:repeat(4, 1fr); }
+#stormWrap .inch-chips.few .salt-chip:nth-child(5) { grid-column:1 / -1; }
+/* Starting a storm: plowing or a salt-only run. */
+.ss-kind { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:0 0 12px; }
+.ss-kind-btn { min-height:52px; padding:6px 10px; border-radius:12px; border:2px solid var(--border-strong); background:var(--surface);
+               color:var(--text); font:inherit; font-size:15px; font-weight:700; cursor:pointer; }
+.ss-kind-btn.on { background:var(--brand); border-color:var(--brand); color:#fff; }
+.snow-tag.saltroute { background:var(--surface-2); color:var(--brand-ink); border:1px dashed var(--border-strong); }
+/* Snow -> Bills: the trip charge, under the bill day. */
+.sb-trip { margin-top:10px; }
+.sb-trip .btn { min-height:44px; margin-left:4px; }

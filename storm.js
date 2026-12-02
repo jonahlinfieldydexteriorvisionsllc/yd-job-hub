@@ -50,6 +50,18 @@
   const INCH_CHIPS = [1, 2, 3, 4, 6, 8];
   // Picked as big buttons rather than typed. "Other…" asks for the words.
   const SKIP_REASONS = ['Under trigger', 'Car in the way', 'Cancelled by customer', 'Can’t get in'];
+  // Got there and it was already cleared: they didn't call off the visit a
+  // day ahead, so the drive is billed -- a trip charge on their next snow
+  // bill (Jonah, 1 Dec 2026: an "already cleared" button "so the guys can
+  // mark for a convenience fee"). A skip of its own: it never comes back on
+  // another round, and a Go back is a new visit, never this one put back
+  // (that would wipe the charge).
+  const ALREADY_CLEARED = 'Already cleared';
+  // A salt run's stop that needed no salt (dry, bare or already salted): a
+  // skip, billed nothing. It comes back if the route is run again.
+  const NO_SALT = 'Didn’t need salt';
+  // The depths offered on a salt-only visit: snow under 1".
+  const SALT_ONLY_CHIPS = [0, 0.5, 1, 1.5];
   // accountId -> { lbs, at }: the salt put down there on the last few storms,
   // for "Same as last time". Read once per storm (see loadPastSalt).
   let pastSalt = {}, pastSaltFor = null;
@@ -425,7 +437,7 @@
   // too little snow, was blocked, or the visit was put off. "Cancelled by
   // customer" and a reason typed in stay skipped.
   const NOT_NEEDED = 'Not needed', SNOW_STOPPED = 'Snow stopped';
-  const COMES_BACK = [SKIP_REASONS[0], SKIP_REASONS[1], SKIP_REASONS[3], NOT_NEEDED, SNOW_STOPPED];
+  const COMES_BACK = [SKIP_REASONS[0], SKIP_REASONS[1], SKIP_REASONS[3], NOT_NEEDED, SNOW_STOPPED, NO_SALT];
   const comesBack = s => !!(s && s.skipped && !s.arrivedAt && COMES_BACK.indexOf(s.skipReason) >= 0);
   // The highest `order` on the list (-1 with none): "at the end" is one past it.
   const maxOrder = list => list.reduce((m, s) => Math.max(m, num(s.order, 0)), -1);
@@ -548,7 +560,7 @@
     const by = { addedBy: myUid() || null, addedByName: myShortName() || null, addedAt: new Date().toISOString() };
     const latest = latestOf(accountId);
     let id, undo;
-    if (latest && latest.skipped && !latest.arrivedAt) {
+    if (latest && latest.skipped && !latest.arrivedAt && latest.skipReason !== ALREADY_CLEARED) {
       // Put back on, as it was skipped -- Undo skips it again as it was.
       id = latest.id;
       const was = { skipped: true, skipReason: latest.skipReason || null, skippedAt: latest.skippedAt || null, order: num(latest.order, 0) };
@@ -740,32 +752,33 @@
   // zeroWords: what the 0 chip says. At a property that gets salt every
   // visit it is the one way to say this visit didn't (Jonah, 10 Nov 2026:
   // "everyone with salt gets salt every time ... a button to mark if they
-  // didnt get salt") -- 0 lb is what bills no salt (priceVisit).
+  // didnt get salt") -- 0 lb is what bills no salt (priceVisit). null: no 0
+  // chip at all (a salt-only visit is the salt; none needed is a skip).
   function saltChips(stopId, s, zeroWords) {
     const inputId = 'st-lbs-' + stopId;
     const cur = drafts[inputId] != null ? drafts[inputId] : (num(s.saltLbs, null) != null ? String(s.saltLbs) : '');
     const same = lastSaltOf(s);
-    return chipRow(inputId, 'Salt used', cur, SALT_CHIPS.map(n => [n, n === 0 && zeroWords ? zeroWords : n + ' lb'])
+    return chipRow(inputId, 'Salt used', cur, SALT_CHIPS.filter(n => n !== 0 || zeroWords !== null).map(n => [n, n === 0 && zeroWords ? zeroWords : n + ' lb'])
       .concat(same != null ? [[same, 'Same as last time · ' + same + ' lb']] : []));
   }
   // The depth measured at the last stop left on this storm: usually about
   // the same down the route. Only ever a tap: the box itself still starts
   // empty (see stepper), so nothing is billed at a number nobody put there.
-  function lastInchesOf(s) {
+  function lastInchesOf(s, only) {
     let best = null;
     Object.values(stops).forEach(x => {
-      if (x.id === s.id || !x.departedAt || x.skipped) return;
+      if (x.id === s.id || !x.departedAt || x.skipped || !!x.saltOnly !== !!only) return;
       const n = num(x.inchesCleared, null);
       if (n != null && (!best || String(x.departedAt) > best.at)) best = { n: n, at: String(x.departedAt) };
     });
     return best ? best.n : null;
   }
-  function inchChips(stopId, s) {
+  function inchChips(stopId, s, list) {
     const inputId = 'st-inches-' + stopId;
     const cur = drafts[inputId] != null ? drafts[inputId] : (num(s.inchesCleared, null) != null ? String(s.inchesCleared) : '');
-    const same = lastInchesOf(s);
-    return chipRow(inputId, 'Inches cleared', cur, INCH_CHIPS.map(n => [n, n + '"'])
-      .concat(same != null ? [[same, 'Same as last stop · ' + same + '"']] : []), 'inch-chips');
+    const same = lastInchesOf(s, !!list);
+    return chipRow(inputId, 'Inches cleared', cur, (list || INCH_CHIPS).map(n => [n, n + '"'])
+      .concat(same != null ? [[same, 'Same as last stop · ' + same + '"']] : []), list ? 'inch-chips few' : 'inch-chips');
   }
   function markChips(inputId) {
     const el = document.getElementById(inputId);
@@ -834,10 +847,10 @@
 
   // A finished stop's one line: what went on the record, and when.
   function rowFigures(s) {
-    if (s.skipped) return 'skipped — ' + (s.skipReason || 'no reason given');
+    if (s.skipped) return s.skipReason === ALREADY_CLEARED ? 'already cleared — trip charge' : 'skipped — ' + (s.skipReason || 'no reason given');
     const inches = num(s.inchesCleared, null);
     const lbs = num(s.saltLbs, null), bags = num(s.saltBags, null);
-    return [inches != null ? inches + '"' : '',
+    return [s.saltOnly ? 'salt only' : '', inches != null ? inches + '"' : '',
       lbs != null ? lbs + ' lb' : bags != null ? bags + ' bag' + (bags === 1 ? '' : 's') : '',
       s.departedAt ? clockTime(s.departedAt) : '',
       s.fixedAt ? 'fixed' : ''].filter(Boolean).join(' · ');
@@ -847,6 +860,11 @@
   function skipChoices(sid) {
     return '<div class="skip-why" role="group" aria-label="Why is it being skipped?">' +
       '<div class="skip-why-q">Why skip it?</div>' +
+      (saltRun()
+        ? '<button type="button" class="btn skip-why-btn skip-cleared" onclick="skipNoSalt(\'' + sid + '\')">' +
+            '🧂 Didn’t need salt<small>Dry, bare or already salted — nothing billed</small></button>'
+        : '<button type="button" class="btn skip-why-btn skip-cleared" onclick="skipCleared(\'' + sid + '\')">' +
+            '🚗 Already cleared when we got here<small>They get a trip charge on their bill</small></button>') +
       SKIP_REASONS.map((r, i) => '<button type="button" class="btn skip-why-btn" onclick="skipWhy(\'' + sid + '\',' + i + ')">' +
         esc(r) + '</button>').join('') +
       '<button type="button" class="btn skip-why-btn" onclick="skipWhy(\'' + sid + '\',-1)">Other…</button>' +
@@ -949,7 +967,8 @@
 
     let actions;
     if (s.skipped) {
-      actions = '<button class="btn btn-sm" onclick="unskipStop(\'' + sid + '\')">Undo skip</button>';
+      actions = '<button class="btn btn-sm" onclick="unskipStop(\'' + sid + '\')">' +
+        (s.skipReason === ALREADY_CLEARED ? 'Undo — it wasn’t already cleared' : 'Undo skip') + '</button>';
     } else if (!s.arrivedAt) {
       actions = skipping === s.id ? skipChoices(sid)
         : '<button class="btn-stop arrive" onclick="arriveStop(\'' + sid + '\')">Arrive</button>' +
@@ -962,19 +981,23 @@
       // steppers for gloved hands, and the field itself accepts typing for
       // anything the steppers make slow (13.5 inches, 11 bags).
       actions =
-        stepper(sid, 'inches', 'Inches cleared', num(s.inchesCleared, ''), 0.5) +
-        inchChips(sid, s) +
+        visitKindPart(sid, s, a) +
+        inchesPart(sid, s, a) +
         saltPart(sid, s, a) +
         '<button class="btn-stop depart" onclick="departStop(\'' + sid + '\')">Depart</button>' +
         // Arrive tapped on the wrong card, or too soon: taken back, not
-        // left to bill a visit that never happened.
-        '<div class="stop-undo-row"><button class="btn btn-sm stop-not-here" onclick="notHere(\'' + sid + '\')">Not here — undo arrive</button></div>';
+        // left to bill a visit that never happened. Got there and someone
+        // had cleared it already: a trip charge, nothing else (skipCleared).
+        '<div class="stop-undo-row"><button class="btn btn-sm stop-not-here" onclick="notHere(\'' + sid + '\')">Not here — undo arrive</button>' +
+          (saltRun()
+            ? '<button class="btn btn-sm stop-not-here" onclick="skipNoSalt(\'' + sid + '\')">🧂 Didn’t need salt — nothing to do</button>'
+            : '<button class="btn btn-sm stop-not-here" onclick="skipCleared(\'' + sid + '\')">🚗 Already cleared — nothing to do</button>') + '</div>';
     } else if (fixing === s.id) {
       // Departed with the wrong number in a box: put right while the storm
       // is still open (once it is closed, the bill is the office's).
       actions =
-        stepper(sid, 'inches', 'Inches cleared', num(s.inchesCleared, ''), 0.5) +
-        inchChips(sid, s) +
+        visitKindPart(sid, s, a) +
+        inchesPart(sid, s, a) +
         saltPart(sid, s, a) +
         '<button class="btn btn-filled btn-sm" onclick="saveFix(\'' + sid + '\')">Save</button>' +
         '<button class="btn btn-sm" onclick="cancelFix()">Cancel</button>';
@@ -1024,11 +1047,14 @@
       (s.arrivedAt ? '<div class="stop-times">in ' + clockTime(s.arrivedAt) +
         (s.departedAt ? ' · out ' + clockTime(s.departedAt) + ' · <strong>' + mins + ' min</strong>' +
           // What went on the record, so a wrong one can be seen and fixed.
+          (s.saltOnly ? ' · salt only' : '') +
           (num(s.inchesCleared, null) != null ? ' · ' + num(s.inchesCleared, 0) + '"' : '') +
           (saltWords(s) ? ' · ' + saltWords(s) : '') +
           (s.fixedAt ? ' · fixed' : '') : '') +
         '</div>' : '') +
-      (s.skipped ? '<div class="stop-times">skipped — ' + esc(s.skipReason || 'no reason given') + '</div>' : '') +
+      (s.skipped ? '<div class="stop-times">' + (s.skipReason === ALREADY_CLEARED
+        ? '🚗 Already cleared when the crew got there' + (s.skippedAt ? ' (' + clockTime(s.skippedAt) + ')' : '') + ' — trip charge'
+        : 'skipped — ' + esc(s.skipReason || 'no reason given')) + '</div>' : '') +
       '<div class="stop-actions">' + actions + '</div>' +
     '</div>';
   }
@@ -1152,6 +1178,47 @@
   // says so over its box. One that takes salt only when it is needed says
   // that instead of "every visit", and its 0 reads "Not needed this time".
   const saltAnyway = {};      // stop id -> the crew said they salted a no-salt property
+
+  // Plowed, or salt only (Jonah, 1 Dec 2026: "salt only visits are billed
+  // for just the price of salt"). Picked on the stop, this phone only until
+  // Depart writes it (saltOnly); a salt-only run starts every stop on salt
+  // only, a plowing storm on plowed. Offered wherever salt can go down.
+  const saltOnlyPick = {};    // stop id -> true / false, tapped on this phone
+  const saltRun = () => !!(storm && storm.kind === 'salt');
+  function canSaltOnly(s, a) {
+    const kind = window.YDSnow && YDSnow.saltKindOf ? YDSnow.saltKindOf(a) : '';
+    return kind !== 'none' || !!saltAnyway[s.id] || num(s.saltLbs, 0) > 0;
+  }
+  function saltOnlyNow(s) {
+    if (!s || !canSaltOnly(s, accountFor(s))) return false;
+    if (Object.prototype.hasOwnProperty.call(saltOnlyPick, s.id)) return !!saltOnlyPick[s.id];
+    if (s.departedAt) return !!s.saltOnly;
+    return saltRun();
+  }
+  function visitKindPart(sid, s, a) {
+    if (!canSaltOnly(s, a)) return '';
+    const on = saltOnlyNow(s);
+    const btn = (only, words) => '<button type="button" class="visit-kind-btn' + (on === only ? ' on' : '') + '" aria-pressed="' + (on === only) + '" ' +
+      'onclick="visitKind(\'' + sid + '\',' + only + ')">' + words + '</button>';
+    return '<div class="visit-kind" role="group" aria-label="What was done here">' +
+      btn(false, '❄️ Plowed') + btn(true, '🧂 Salt only — no plowing') + '</div>';
+  }
+  // The depth box: the inches cleared, or on a salt-only visit the snow
+  // there (under 1", chips to match).
+  function inchesPart(sid, s, a) {
+    const only = saltOnlyNow(s);
+    return stepper(sid, 'inches', only ? 'Snow there (inches)' : 'Inches cleared', num(s.inchesCleared, ''), 0.5) +
+      inchChips(sid, s, only ? SALT_ONLY_CHIPS : null);
+  }
+  window.visitKind = async function (id, only) {
+    if (!stops[id]) return;
+    if (!only && saltRun() && saltOnlyNow(stops[id]) &&
+        !(await ydConfirm('This is a salt run. Plowed bills their full plowing price for this visit — only if you plowed here.',
+          { title: 'Did you plow here?', ok: 'Yes, we plowed', cancel: 'No — salt only' }))) return;
+    if (!stops[id]) return;
+    saltOnlyPick[id] = !!only;
+    render();
+  };
   function saltPart(sid, s, a) {
     const kind = window.YDSnow && YDSnow.saltKindOf ? YDSnow.saltKindOf(a) : '';
     if (kind === 'none' && !saltAnyway[s.id] && !(num(s.saltLbs, 0) > 0)) {
@@ -1168,7 +1235,7 @@
         : '<div class="salt-note">🧂 Salt goes down here every visit.</div>')
       : kind === 'none' ? '<div class="salt-warn none">🚫 This property doesn’t get salt — only if they asked for it today.</div>' : '') +
       stepper(sid, 'lbs', kind === 'paw' ? 'Paw salt used (lbs)' : 'Salt used (lbs)', num(s.saltLbs, ''), SALT_STEP) +
-      saltChips(sid, s, needed ? '🚫 Not needed this time' : salts ? '🚫 Didn’t salt this time' : '');
+      saltChips(sid, s, saltOnlyNow(s) ? null : needed ? '🚫 Not needed this time' : salts ? '🚫 Didn’t salt this time' : '');
   }
   window.saltAnywayOn = function (id) {
     if (!stops[id]) return;
@@ -1195,6 +1262,14 @@
       if (box) box.focus();
       return false;
     }
+    // A salt-only visit is the salt: with none down there was no visit.
+    const s = stops[id];
+    if (s && saltOnlyNow(s) && !(box && parseFloat(box.value) > 0)) {
+      showToast(saltRun() ? 'Salt only: put in the salt put down, in pounds — none needed? Tap Didn’t need salt'
+        : 'Salt only: put in the salt put down, in pounds — or tap Plowed if you plowed');
+      if (box) box.focus();
+      return false;
+    }
     return true;
   }
 
@@ -1204,19 +1279,22 @@
     if (!storm || !s || s.departedAt) return;
     const inches = readStepper(id, 'inches', 0);
     const lbs = readStepper(id, 'lbs', 0);
-    delete drafts['st-inches-' + id]; delete drafts['st-lbs-' + id];
+    const only = saltOnlyNow(s);
+    delete drafts['st-inches-' + id]; delete drafts['st-lbs-' + id]; delete saltOnlyPick[id];
     const at = new Date().toISOString();
     scrollWanted = true;
     holdDone();
-    writeStop(id, { departedAt: at, departedBy: myUid() || null, inchesCleared: inches, saltLbs: lbs });
+    // saltOnly written every time (null when plowed): the write merges.
+    writeStop(id, { departedAt: at, departedBy: myUid() || null, inchesCleared: inches, saltLbs: lbs, saltOnly: only || null });
     locate(id, 'depart', at);
-    undoOr('Departed ' + nameOf(s) + ' — ' + inches + '", ' + lbs + ' lb salt', () => {
+    undoOr('Departed ' + nameOf(s) + ' — ' + (only ? 'salt only, ' + lbs + ' lb' : inches + '", ' + lbs + ' lb salt'), () => {
       const x = stops[id];
       if (!x || x.departedAt !== at) return;
       // Back on site, with what was typed still in the boxes.
       drafts['st-inches-' + id] = String(inches); drafts['st-lbs-' + id] = String(lbs);
+      saltOnlyPick[id] = only;
       scrollWanted = id;
-      writeStop(id, { departedAt: null, departedBy: null, inchesCleared: null, saltLbs: null,
+      writeStop(id, { departedAt: null, departedBy: null, inchesCleared: null, saltLbs: null, saltOnly: null,
                       departLat: null, departLng: null });
     });
   };
@@ -1232,7 +1310,7 @@
   // the crew write numbers to a stop until the storm is closed.
   window.fixStop = function (id) { fixing = id; opened[id] = true; render(); };
   window.cancelFix = function () {
-    if (fixing) { delete drafts['st-inches-' + fixing]; delete drafts['st-lbs-' + fixing]; }
+    if (fixing) { delete drafts['st-inches-' + fixing]; delete drafts['st-lbs-' + fixing]; delete saltOnlyPick[fixing]; }
     fixing = null; render();
   };
   window.saveFix = function (id) {
@@ -1241,12 +1319,13 @@
     if (!boxesFilled(id)) return;
     const inches = readStepper(id, 'inches', num(s.inchesCleared, 0));
     const lbs = readStepper(id, 'lbs', num(s.saltLbs, 0));
-    delete drafts['st-inches-' + id]; delete drafts['st-lbs-' + id];
+    const only = saltOnlyNow(s);
+    delete drafts['st-inches-' + id]; delete drafts['st-lbs-' + id]; delete saltOnlyPick[id];
     fixing = null;
     delete opened[id];          // back to its line, which shows the new figures
     const me = (window.YDAuth && window.YDAuth.user) || {};
-    writeStop(id, { inchesCleared: inches, saltLbs: lbs, fixedAt: new Date().toISOString(), fixedBy: me.uid || '' });
-    showToast('Fixed — ' + inches + '", ' + lbs + ' lb salt');
+    writeStop(id, { inchesCleared: inches, saltLbs: lbs, saltOnly: only || null, fixedAt: new Date().toISOString(), fixedBy: me.uid || '' });
+    showToast('Fixed — ' + (only ? 'salt only, ' + lbs + ' lb' : inches + '", ' + lbs + ' lb salt'));
   };
 
   // Skip shows the reasons as buttons on the card; one more tap says why.
@@ -1282,8 +1361,31 @@
   };
 
   window.unskipStop = function (id) {
-    writeStop(id, { skipped: false, skipReason: null, skippedAt: null });
+    writeStop(id, { skipped: false, skipReason: null, skippedAt: null, skipLat: null, skipLng: null });
   };
+
+  // Got there and it was already cleared (before Arrive, or after it): a
+  // skip that bills a trip charge (closeStorm). Where the phone was is kept
+  // with it, as Arrive and Depart keep theirs -- the answer if a customer
+  // asks whether anyone came. One tapped on the site stays arrived, so its
+  // Undo puts the visit back on site.
+  function skipNothingToDo(id, reason, words) {
+    const s = stops[id];
+    if (!storm || !s || s.departedAt || s.skipped) { skipping = null; render(); return; }
+    skipping = null;
+    holdDone();
+    const at = new Date().toISOString();
+    delete drafts['st-inches-' + id]; delete drafts['st-lbs-' + id]; delete saltOnlyPick[id];
+    writeStop(id, { skipped: true, skipReason: reason, skippedAt: at });
+    locate(id, 'skip', at);
+    undoOr(nameOf(s) + words, () => {
+      const x = stops[id];
+      if (!x || !x.skipped || x.skipReason !== reason || x.skippedAt !== at) return;
+      writeStop(id, { skipped: false, skipReason: null, skippedAt: null, skipLat: null, skipLng: null });
+    });
+  }
+  window.skipCleared = id => skipNothingToDo(id, ALREADY_CLEARED, ' already cleared — they get a trip charge');
+  window.skipNoSalt = id => skipNothingToDo(id, NO_SALT, ' — didn’t need salt, nothing billed');
 
   // Reordering uses arrows rather than dragging. The spec said drag, and on a
   // desktop drag is nicer -- but this list is worked on a phone, one-handed,
@@ -1433,7 +1535,7 @@
         // Only onto the storm it was asked for.
         if (!storm || storm.id !== sid) return;
         const s = stops[id];
-        if (at && (!s || s[which === 'arrive' ? 'arrivedAt' : 'departedAt'] !== at)) return;
+        if (at && (!s || s[which === 'arrive' ? 'arrivedAt' : which === 'skip' ? 'skippedAt' : 'departedAt'] !== at)) return;
         writeStop(id, { [which + 'Lat']: pos.coords.latitude, [which + 'Lng']: pos.coords.longitude }, true);
       },
       () => {},
@@ -1474,7 +1576,7 @@
     // One form rather than three questions in a row: big buttons for gloves,
     // and the crew picked by tapping their names (the clock's people), so
     // the names match the time clock and the count is never mistyped.
-    startForm = { inches: '', picked: {}, others: '', size: '2' };
+    startForm = { inches: '', picked: {}, others: '', size: '2', kind: 'plow' };
     // Whoever starts the storm is working it (crew testing, 16 Oct 2026: the
     // form said "1 working" with nobody ticked, and saved no names) -- ticked
     // to begin with, and untapped if they are only starting it for the crew.
@@ -1511,13 +1613,24 @@
     const body = document.getElementById('stormStartBody');
     if (!body || !startForm) return;
     const f = startForm, people = crewChoices(), crew = crewOf(f, people);
+    const salt = f.kind === 'salt';
+    const kindBtn = (k, words) => '<button type="button" class="ss-kind-btn' + (f.kind === k ? ' on' : '') + '" aria-pressed="' + (f.kind === k) + '" ' +
+      'onclick="ssKind(\'' + k + '\')">' + words + '</button>';
+    const all = window.YDSnow ? YDSnow.accounts() : {};
+    const onRoute = saltRouteIds(all);
     body.innerHTML =
-      '<div class="stepper"><span class="stepper-label">Snow expected (inches) <span class="muted">— optional</span></span>' +
-        '<button class="stepper-btn" onclick="ssNudge(-1)">&minus;</button>' +
-        '<input class="stepper-input" id="ssInches" inputmode="decimal" value="' + esc(f.inches) + '" oninput="ssSet(\'inches\', this.value)">' +
-        '<button class="stepper-btn" onclick="ssNudge(1)">+</button></div>' +
-      '<p class="hint">Empty puts every account on the route. A number leaves off the accounts that only ' +
-        'take bigger storms. Each stop’s inches are put in at the stop.</p>' +
+      '<div class="ss-kind" role="group" aria-label="What kind of run">' +
+        kindBtn('plow', '❄️ Plowing') + kindBtn('salt', '🧂 Salt-only run') + '</div>' +
+      (salt
+        ? '<p class="hint">Snow under 1": only the properties on the salt-only route, each billed just its salt. ' +
+            (onRoute.length ? onRoute.length + ' on it: ' + esc(onRoute.map(id => all[id].name || id).join(', ')) + '.'
+              : '<b>Nobody is on the salt-only route yet</b> — tick it on their account (Snow tab → Edit → Salt).') + '</p>'
+        : '<div class="stepper"><span class="stepper-label">Snow expected (inches) <span class="muted">— optional</span></span>' +
+            '<button class="stepper-btn" onclick="ssNudge(-1)">&minus;</button>' +
+            '<input class="stepper-input" id="ssInches" inputmode="decimal" value="' + esc(f.inches) + '" oninput="ssSet(\'inches\', this.value)">' +
+            '<button class="stepper-btn" onclick="ssNudge(1)">+</button></div>' +
+          '<p class="hint">Empty puts every account on the route. A number leaves off the accounts that only ' +
+            'take bigger storms. Each stop’s inches are put in at the stop.</p>') +
       forecastLine() +
       (people.length
         ? '<div class="ss-label">Who is working? <span class="muted">(tap)</span></div>' +
@@ -1529,7 +1642,7 @@
             '<input class="stepper-input" inputmode="numeric" value="' + esc(f.size) + '" oninput="ssSet(\'size\', this.value)"></div>' +
           '<label class="ss-label">Who <span class="muted">(optional)</span><input value="' + esc(f.others) + '" oninput="ssSet(\'others\', this.value)"></label>') +
       '<div class="ss-count" id="ssCount">' + esc(countWords(crew)) + '</div>' +
-      '<div class="field-actions"><button class="btn btn-filled clock-big" onclick="beginStorm()">❄ Start the storm</button>' +
+      '<div class="field-actions"><button class="btn btn-filled clock-big" onclick="beginStorm()">' + (salt ? '🧂 Start the salt run' : '❄ Start the storm') + '</button>' +
         '<button class="btn" onclick="closeStormStart()">Cancel</button></div>';
   }
   // What the weather cards on the Snow tab last said, as information beside
@@ -1549,6 +1662,18 @@
     if (!c || !startForm) return;
     const crew = crewOf(startForm, crewChoices());
     c.textContent = countWords(crew);
+  };
+  // The accounts a salt-only run takes, active and not on hold.
+  function saltRouteIds(accounts) {
+    return Object.keys(accounts).filter(id => {
+      const a = accounts[id];
+      return a && a.active !== false && !onHold(a) && window.YDSnow && YDSnow.onSaltRoute && YDSnow.onSaltRoute(a);
+    });
+  }
+  window.ssKind = function (k) {
+    if (!startForm) return;
+    startForm.kind = k === 'salt' ? 'salt' : 'plow';
+    renderStormStart();
   };
   window.ssSet = function (k, v) { if (startForm) { startForm[k] = v; if (k !== 'inches') renderStormStartCount(); } };
   window.ssNudge = function (by) {
@@ -1576,7 +1701,8 @@
     // Expected depth is optional: empty puts every account on the route (one
     // under its trigger is skipped at the stop, "Under trigger"). Typed, it
     // must be a real depth.
-    const typed = String(startForm.inches == null ? '' : startForm.inches).trim();
+    const salt = startForm.kind === 'salt';
+    const typed = salt ? '' : String(startForm.inches == null ? '' : startForm.inches).trim();
     const inches = typed === '' ? null : parseFloat(typed);
     if (inches !== null && (isNaN(inches) || inches <= 0)) {
       showToast('Expected inches: a number above 0, or leave it empty');
@@ -1588,9 +1714,12 @@
     const accounts = window.YDSnow ? YDSnow.accounts() : {};
 
     const start = startPoint;
-    const route = buildRoute(accounts, inches === null ? Infinity : inches, start, routeOrder);
+    // A salt-only run: only the salt-only route, whatever their triggers.
+    const pool = salt ? Object.assign({}, ...saltRouteIds(accounts).map(id => ({ [id]: accounts[id] }))) : accounts;
+    const route = buildRoute(pool, inches === null ? Infinity : inches, start, routeOrder);
     if (!route.length) {
-      showToast(inches === null ? 'No active snow accounts — nothing to do tonight'
+      showToast(salt ? 'Nobody is on the salt-only route — tick it on their account first'
+        : inches === null ? 'No active snow accounts — nothing to do tonight'
         : 'No accounts trigger at ' + inches + '" — nothing to do tonight');
       return;
     }
@@ -1614,7 +1743,9 @@
       // and these records are what invoices are raised from.
       label: now.toLocaleDateString('en-US', { weekday: 'short', month: 'short',
                                                day: 'numeric', year: 'numeric' }) +
-             (inches !== null ? ' · ' + inches + '"' : ''),
+             (salt ? ' · Salt only' : inches !== null ? ' · ' + inches + '"' : ''),
+      // 'salt': a salt-only run, every stop starting on Salt only.
+      kind: salt ? 'salt' : 'plow',
       startedAt: now.toISOString(),
       accumulationInches: inches,
       crewSize: crewSize,
@@ -1638,7 +1769,7 @@
     });
 
     writeSoon(window.YDDb.putMany(writes), 'storm start');
-    showToast('Storm started — ' + route.length + ' stops');
+    showToast((salt ? 'Salt run started — ' : 'Storm started — ') + route.length + ' stops');
   };
 
   window.abandonStorm = async function () {
@@ -1659,13 +1790,15 @@
     // can no longer change a number) and the button is one tap away.
     const doneN = list.filter(s => s.departedAt && !s.skipped).length;
     const skippedN = list.filter(s => s.skipped).length;
+    const clearedN = list.filter(s => s.skipped && s.skipReason === ALREADY_CLEARED).length;
     const onSiteN = list.filter(s => s.arrivedAt && !s.departedAt && !s.skipped).length;
     const openN = list.length - doneN - skippedN;
     // Skipped on one phone and worked on another: left off the bill, as a
     // skip is -- said, so a real visit is not lost without a word.
     const bothN = list.filter(s => s.skipped && s.departedAt).length;
     const closing = storm.id;
-    if (!(await ydConfirm(doneN + ' done · ' + skippedN + ' skipped · ' + openN + ' still open' +
+    if (!(await ydConfirm(doneN + ' done · ' + skippedN + ' skipped' +
+        (clearedN ? ' (' + clearedN + ' already cleared — trip charge)' : '') + ' · ' + openN + ' still open' +
         (onSiteN ? ' (' + onSiteN + ' on site — nobody has departed)' : '') + '\n\n' +
         (openN ? 'Stops still open are left off the bill. ' : '') +
         (onSiteN ? 'A phone with no signal may still be sending its Depart — if so, it comes to you as a visit to add. ' : '') +
@@ -1691,19 +1824,32 @@
         '\n\nOpen each one, tap ✏️ Fix the numbers, put in the inches, then close the storm.', { title: 'No inches were put in for…' });
       return;
     }
-    await YDSnow.refreshPricing(Array.from(new Set(worked.map(s => s.accountId))));
+    const clearedStops = list.filter(s => s.skipped && s.skipReason === ALREADY_CLEARED && !s.departedAt);
+    await YDSnow.refreshPricing(Array.from(new Set(worked.concat(clearedStops).map(s => s.accountId))));
     // A pricing record with every box blank counts as no price: it would
-    // bill $0 -- unless the account is charged by the hour alone.
+    // bill $0 -- unless the account is charged by the hour alone. A
+    // salt-only visit needs a salt price: it is billed nothing else.
     const noPrice = s => {
-      const p = YDSnow.priceVisit(s.accountId, num(s.inchesCleared, storm.accumulationInches), 0, storm.crewSize, salted(s));
+      const p = YDSnow.priceVisit(s.accountId, num(s.inchesCleared, storm.accumulationInches), 0, storm.crewSize, salted(s), { saltOnly: !!s.saltOnly });
+      if (s.saltOnly) return !p || !(p.totalCents > 0);
       const hourly = ((YDSnow.pricing()[s.accountId] || {}).laborRateCents || 0) > 0;
       return !p || (!(p.plowCents + p.saltCents > 0) && !hourly);
     };
-    const unpriced = Array.from(new Set(worked.filter(noPrice).map(s => (accountFor(s).name || s.accountId))));
-    if (unpriced.length && !(await ydConfirm(unpriced.join('\n') +
-        '\n\nThey would be left off this storm’s bill. Or go back, check their pricing on the Snow tab, then close again.',
-        { title: 'No price could be found for…', ok: 'Close anyway', cancel: 'Go back', danger: true }))) return;
+    const nameList = arr => Array.from(new Set(arr.map(s => (accountFor(s).name || s.accountId))));
+    const unpriced = nameList(worked.filter(s => !s.saltOnly && noPrice(s)));
+    const noSalt = nameList(worked.filter(s => s.saltOnly && noPrice(s)));
+    if ((unpriced.length || noSalt.length) && !(await ydConfirm(
+        (unpriced.length ? 'No price could be found for:\n' + unpriced.join('\n') + '\n\n' : '') +
+        (noSalt.length ? 'No salt price for these salt-only visits:\n' + noSalt.join('\n') + '\n\n' : '') +
+        'They would be left off this storm’s bill. Or go back, check their pricing on the Snow tab' +
+        (noSalt.length ? ' (a salt-only visit bills the account’s “Charged each time it’s salted” price)' : '') + ', then close again.',
+        { title: 'Some visits have no price', ok: 'Close anyway', cancel: 'Go back', danger: true }))) return;
     if (!storm || storm.id !== closing) return;
+    // The trip charge for a property already cleared when the crew got
+    // there (snowbills.js, the Bills screen sets it; $50 unless changed).
+    const trip = window.YDSnowBills && YDSnowBills.tripCents ? await YDSnowBills.tripCents() : 5000;
+    if (!storm || storm.id !== closing) return;
+    list = sortedStops();
 
     const lines = [];
     let revenue = 0, salt = 0, minutes = 0, pausedTotal = 0;
@@ -1727,7 +1873,8 @@
       // Numbers only, as on the stop card: these are frozen into the bill, and
       // the billing screens print them.
       const inches = num(s.inchesCleared, storm.accumulationInches);
-      const p = YDSnow.priceVisit(s.accountId, inches, mins, storm.crewSize, salted(s));
+      const only = !!s.saltOnly;
+      const p = YDSnow.priceVisit(s.accountId, inches, mins, storm.crewSize, salted(s), { saltOnly: only });
       // Left off, as the question before closing said: no $0 lines on a bill.
       if (!p || !(p.totalCents > 0)) return;
       minutes += mins;
@@ -1750,6 +1897,25 @@
         // a fixed salt figure can take it off or put it on exactly.
         saltAppCents: p.saltAppCents || 0,
         laborCents: p.laborCents, totalCents: p.totalCents,
+        // A salt-only visit: billed its salt alone, and said so on the bill.
+        saltOnly: only || null,
+      });
+    });
+    // Already cleared when the crew got there: the trip charge, one line,
+    // at the time they were there. No minutes, no depth: nothing was done.
+    let trips = 0;
+    if (trip > 0) list.forEach(s => {
+      if (!s.skipped || s.skipReason !== ALREADY_CLEARED || s.departedAt) return;
+      // Set on their account: no trip charge for them (a contract that
+      // doesn't have one).
+      if ((YDSnow.pricing()[s.accountId] || {}).noTrip === true) return;
+      trips++;
+      revenue += trip;
+      lines.push({
+        accountId: s.accountId, pass: s.pass || 1, kind: 'trip', inches: null, minutes: 0, onSiteMinutes: 0, pausedMinutes: 0,
+        arrivedAt: s.arrivedAt || s.skippedAt || null, departedAt: null, manHours: 0, laborRateCents: null,
+        saltBags: null, saltLbs: null, plowCents: 0, saltCents: 0, saltAppCents: 0, laborCents: 0,
+        tripCents: trip, totalCents: trip,
       });
     });
 
@@ -1770,7 +1936,9 @@
       ['storms/' + storm.id + '/private', 'billing', billing],
       ['storms', storm.id, (stamp => ({ status: 'closed', closedAt: stamp.at, statusChange: stamp }))(window.YDStages.stamp('closed'))],
     ]), 'storm close');
-    ydAlert(lines.length + ' billable visit' + (lines.length === 1 ? '' : 's') + '\n' +
+    const visitsN = lines.length - trips;
+    ydAlert(visitsN + ' billable visit' + (visitsN === 1 ? '' : 's') + '\n' +
+      (trips ? trips + ' trip charge' + (trips === 1 ? '' : 's') + ' (already cleared)\n' : '') +
       'Revenue: $' + (revenue / 100).toFixed(2) + '\n' +
       (salt ? 'of which salt: $' + (salt / 100).toFixed(2) + '\n' : '') +
       'Crew hours: ' + billing.crewHours + '\n' +
@@ -1787,6 +1955,7 @@
     // So do the lines opened and the skip question.
     Object.keys(drafts).forEach(k => { delete drafts[k]; });
     Object.keys(opened).forEach(k => { delete opened[k]; });
+    Object.keys(saltOnlyPick).forEach(k => { delete saltOnlyPick[k]; });
     skipping = null;
     clearTimeout(doneTimer); doneTimer = null; holdDoneUntil = 0;
     unsubStops = window.YDDb.watch('storms/' + stormId + '/stops', (changes, meta) => {
@@ -1799,6 +1968,7 @@
         // (Not the one whose figures are being fixed this minute.)
         if (c.type === 'removed' || (c.data && c.data.departedAt && c.id !== fixing)) {
           delete drafts['st-inches-' + safeId(c.id)]; delete drafts['st-lbs-' + safeId(c.id)];
+          delete saltOnlyPick[c.id];
         }
       });
       // A phone's position landing a few seconds after Arrive or Depart is

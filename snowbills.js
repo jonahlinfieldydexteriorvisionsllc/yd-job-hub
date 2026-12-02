@@ -44,6 +44,10 @@
   const DEFAULT_FIRST = '2026-12-14';      // a Monday: bills for the two weeks to the Sunday before
   const STALE_MS = 10 * 60 * 1000;         // "being sent" this long with no answer = failed
   const SHOWN = 30;                        // sent bills listed
+  // The trip charge for a property already cleared when the crew got there
+  // (storm.js "Already cleared"), unless set otherwise on this screen: his
+  // email to the snow customers says $50.00.
+  const TRIP_CENTS = 5000;
 
   const el = id => document.getElementById(id);
   const can = (area, level) => typeof window.ydCan === 'function' && ydCan(area, level);
@@ -99,6 +103,22 @@
   // Visits up to this day are due now ('' = none yet).
   const dueThrough = t => { const l = lastBillDay(t); return l ? addDays(l, -1) : ''; };
   const weekday = () => new Date(firstDay() + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long' });
+  const tripOf = c => (c && typeof c.tripCents === 'number' && isFinite(c.tripCents) && c.tripCents >= 0) ? Math.round(c.tripCents) : TRIP_CENTS;
+  // Read again when a storm closes (storm.js): another device may have
+  // changed it since this one opened.
+  async function tripCents() {
+    try {
+      const d = await window.YDDb.get('settings', 'snowBilling');
+      if (d) cfg = Object.assign({}, cfg || {}, d);
+      return tripOf(d || cfg);
+    } catch (e) { return tripOf(cfg); }
+  }
+  const isTrip = l => !!l && l.kind === 'trip';
+  // "4 visits, 1 trip charge": a trip charge is not a visit in the counts.
+  function visitWords(vs) {
+    const trips = vs.filter(v => isTrip(v.line)).length, real = vs.length - trips;
+    return [real || !trips ? plural(real, 'visit') : '', trips ? plural(trips, 'trip charge') : ''].filter(Boolean).join(', ');
+  }
 
   // ------------------------------------------------------------ what there is
 
@@ -243,9 +263,13 @@
     // A facilities company's website asks for the check-in and check-out times.
     if (site && v.left) bits.push('left ' + timeWords(v.left));
     if (v.pass > 1) bits.push('pass ' + v.pass);
-    bits.push(count(l.inches) + '" of snow');
+    if (isTrip(l)) bits.push('already cleared — trip charge');
+    else {
+      if (l.saltOnly) bits.push('salt only');
+      bits.push(count(l.inches) + '" of snow');
+    }
     const parts = [];
-    if (count(l.saltCents) > 0) parts.push('salt ' + money(l.saltCents));
+    if (count(l.saltCents) > 0 && !l.saltOnly) parts.push('salt ' + money(l.saltCents));
     if (count(l.laborCents) > 0) parts.push('labor ' + money(l.laborCents));
     const ids = '\'' + sid(v.storm) + '\', \'' + sid(v.stop) + '\'';
     return '<div class="sb-visit">' +
@@ -276,7 +300,7 @@
   function acctHtml(g, list, kind) {
     const site = kind === 'site';
     return '<div class="sb-acct">' +
-      '<div class="sb-acct-head"><b>' + esc(g.name) + '</b><span>' + plural(list.length, 'visit') + ' · <b>' + money(centsOf(list)) + '</b></span></div>' +
+      '<div class="sb-acct-head"><b>' + esc(g.name) + '</b><span>' + visitWords(list) + ' · <b>' + money(centsOf(list)) + '</b></span></div>' +
       (site ? '<div class="hint">Billed on ' + esc(siteName(g.id) || 'their own website') + ' — not in QuickBooks. Enter these there, then tick them off.</div>'
         : !matched(g.id) && changes() ? '<div class="sb-warn">⚠️ Not matched to a QuickBooks customer yet, so it isn’t sent — ' +
           '<button type="button" class="link-btn" onclick="openQuickBooks()">match it on the QuickBooks screen</button></div>'
@@ -377,7 +401,11 @@
       (p.next === p.today ? ' (today)' : '') + '.' +
       (changes() ? '<div class="sb-move"><span class="muted">Move the bill day:</span> ' +
         '<button type="button" class="btn btn-sm" onclick="sbMoveDay(-7)">A week earlier</button>' +
-        '<button type="button" class="btn btn-sm" onclick="sbMoveDay(7)">A week later</button></div>' : '') + '</div>';
+        '<button type="button" class="btn btn-sm" onclick="sbMoveDay(7)">A week later</button></div>' : '') +
+      '<div class="sb-trip">A property already cleared when the crew got there (they didn’t call it off a day ahead) gets a <b>' +
+        esc(money(tripOf(cfg))) + '</b> trip charge on its bill, unless its account is set to no trip charge. Storms already closed keep the charge they had.' +
+        (changes() ? ' <button type="button" class="btn btn-sm" onclick="sbTripCharge()">Change it</button>' : '') + '</div>' +
+      '</div>';
 
     const ready = due.length
       ? '<div class="sb-block"><div class="sb-block-head">Ready to send — visits through ' + esc(dayWords(p.due)) + '</div>' +
@@ -433,6 +461,21 @@
       vOf.set(l, v);
       const when = dayWords(v.day, { year: 'numeric' }) + (v.arrived ? ' — arrived ' + timeWords(v.at) : '');
       const pass = v.pass > 1 ? ' (pass ' + v.pass + ')' : '';
+      const whole = count(l.totalCents) / 100;
+      // Already cleared when the crew got there: the trip charge, with when.
+      if (isTrip(l)) {
+        lines.push({ description: 'Trip charge ' + dayWords(v.day, { year: 'numeric' }) +
+                       (v.arrived ? ' — our crew arrived ' + timeWords(v.at) + ' and it was already cleared' : ' — already cleared when our crew arrived'),
+                     qty: 1, rate: whole, amount: whole, itemId: items.trip || items.plow || '' });
+        return;
+      }
+      // A salt-only visit: one line, the salt being the whole of it.
+      if (l.saltOnly) {
+        const lb = count(l.saltLbs) > 0 ? ' — ' + count(l.saltLbs).toLocaleString('en-US') + ' lb' : '';
+        lines.push({ description: 'Salt-only visit ' + when + pass + (count(l.inches) > 0 ? ' — ' + count(l.inches) + '" of snow' : '') + lb,
+                     qty: 1, rate: whole, amount: whole, itemId: items.salt || '' });
+        return;
+      }
       const plow = count(l.plowCents) > 0;
       if (plow) {
         lines.push({ description: 'Snow removal ' + when + pass + ' — ' + count(l.inches) + '" of snow',
@@ -451,7 +494,7 @@
       const alone = !(count(l.plowCents) > 0) && !(count(l.laborCents) > 0);
       return shortDay(v.day) + (v.pass > 1 ? ' pass ' + v.pass : '') + (alone && v.arrived ? ' ' + timeWords(v.at) : '');
     };
-    YDBilling.saltGroups(visits.map(v => v.line), label).forEach(g => {
+    YDBilling.saltGroups(visits.map(v => v.line).filter(l => !isTrip(l) && !l.saltOnly), label).forEach(g => {
       lines.push({ description: g.words, qty: g.n, rate: g.cents / 100, amount: Math.round(g.cents * g.n) / 100, itemId: items.salt || '' });
     });
     const want = centsOf(visits);
@@ -463,10 +506,11 @@
     const span = first === last ? dayWords(last, { year: 'numeric', weekday: undefined })
       : shortDay(first) + ' – ' + dayWords(last, { year: 'numeric', weekday: undefined });
     const t = today();
+    const what = visitWords(visits);
     return {
       customerId: String(((YDQuickBooks.map().customers) || {})[accountId] || ''),
       txnDate: t, dueDate: t,
-      memo: 'Snow removal: ' + plural(visits.length, 'visit') + (span ? ', ' + span : '') + '. Thank you!',
+      memo: 'Snow removal: ' + what + (span ? ', ' + span : '') + '. Thank you!',
       privateNote: 'Raised from YD Job Hub, snow bill ' + billId,
       lines: lines,
       // The same bill always sends the same key: a lost answer pressed
@@ -746,6 +790,23 @@
       (through ? ' — visits through ' + dayWords(through) + ' are due now' : ' — nothing is due until then'), 6000);
   };
 
+  // The trip charge, for storms closed from now on (a storm already closed
+  // keeps the charge it was closed with).
+  window.sbTripCharge = async function () {
+    if (!changes()) return;
+    const typed = await ydPrompt('For storms closed from now on. 0 for no trip charge.', (tripOf(cfg) / 100).toFixed(2),
+      { title: 'Trip charge when a property is already cleared', placeholder: '50.00', ok: 'Save' });
+    if (typed === null) return;
+    const n = parseFloat(String(typed).replace(/[$,\s]/g, ''));
+    if (!isFinite(n) || n < 0 || n > 1000) { toast('Put in a dollar amount, like 50'); return; }
+    const c = Math.round(n * 100);
+    cfg = Object.assign({}, cfg || {}, { tripCents: c });
+    Promise.resolve(window.YDDb.put('settings', 'snowBilling', { tripCents: c, updatedAt: new Date().toISOString(), updatedBy: me().uid }))
+      .catch(e => toast('The trip charge was not saved — ' + ((e && e.code) || e)));
+    draw();
+    toast(c ? 'Trip charge: ' + money(c) + ' — on storms closed from now on' : 'No trip charge on storms closed from now on', 5000);
+  };
+
   window.openSnowBills = function () {
     if (typeof switchTab === 'function') switchTab('snow');
     if (window.YDParts) YDParts.show('snow', 'bills');
@@ -796,7 +857,7 @@
   }
 
   window.YDSnowBills = { soon: soon, draw: draw, due: due, stormLine: stormLine, billOf: billOf, billWords: billWords,
-                         timeWords: timeWords, plan: plan };
+                         timeWords: timeWords, plan: plan, tripCents: tripCents };
 
   // Redrawn as the storms, their bills, the accounts and QuickBooks change.
   document.addEventListener('yd-billing-changed', soon);
