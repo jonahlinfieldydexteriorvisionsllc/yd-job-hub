@@ -22,7 +22,9 @@
 //     materials: counted on their own, never "not quoted";
 //   - a material is the estimate line that is the same Supplies item, else
 //     the one written most alike (supplymatch.js likeness: plurals, trade
-//     words, the word for what it is), and is quoted up to the amount the
+//     words, the word for what it is), else the one whose thing its words
+//     name (within: "tahoe pavers cascade color" is the pavers), and is
+//     quoted up to the amount the
 //     estimate has (5% over is the yard's scale, not more bought). What goes
 //     past it, or what is on no line, is on the change order when the
 //     change order names it (the invoice's change-order lines, the job's
@@ -47,7 +49,7 @@
   // card or a card table is something bought.
   const CARD_FEE = /\b(credit|debit)\s*card\b.*\b(fee|surcharge|charge)s?\b|\bcard\s+(processing\s+)?(fee|surcharge)s?\b|\bprocessing\s+fees?\b|\bconvenience\s+fees?\b/i;
   const SURCHARGE = /\bsur-?charges?\b/i;
-  const CHARGE = /\b(delivery|deliveries|freight|shipping|handling|forklift|curbside|deposits?|drop[- ]off\s+fee|unload(ing)?\s+fee|crane|boom\s+truck)\b/i;
+  const CHARGE = /\b(delivery|deliveries|freight|shipping|handling|forklift|curbside|deposits?|drop[- ]off\s+fee|unload(ing)?\s+fee|crane|boom\s+truck|travel\s+fees?|service\s+fees?|trip\s+charges?)\b/i;
   function kindOf(m) {
     const t = String((m && m.item) || '');
     if (TAX.test(t)) return 'tax';
@@ -298,7 +300,28 @@
       const cmp = l.qtys.some(q => compares(q, ms)) ? 1 : 0;
       if (!best || f.rank > best.rank + 1e-9 || (Math.abs(f.rank - best.rank) <= 1e-9 && cmp > best.cmp)) best = { l: l, rank: f.rank, cmp: cmp };
     });
+    if (best || !YDMatch.within || severalThings(m.item)) return best ? best.l : null;
+    // Read the other way: the estimate line whose thing the receipt names
+    // (supplymatch.js within). Not for a line naming several things -- one
+    // of them on the estimate doesn't make the rest quoted.
+    lines.forEach(l => {
+      let f = null;
+      l.items.forEach(it => {
+        const x = YDMatch.within(it.name, String(m.item || ''));
+        if (x && (!f || x.rank > f.rank)) f = x;
+      });
+      if (!f) return;
+      const cmp = l.qtys.some(q => compares(q, ms)) ? 1 : 0;
+      if (!best || f.rank > best.rank + 1e-9 || (Math.abs(f.rank - best.rank) <= 1e-9 && cmp > best.cmp)) best = { l: l, rank: f.rank, cmp: cmp };
+    });
     return best ? best.l : null;
+  }
+  // "4.5yd walnut brown mulch, 2.5 ton granite boulders": a line typed for
+  // several things at once (three parts, or two of two words or more).
+  function severalThings(text) {
+    const parts = String(text || '').split(/[,;+&]| and /i)
+      .map(s => s.replace(/\([^)]*\)/g, ' ').match(/[a-z]{2,}/gi) || []).filter(w => w.length);
+    return parts.length >= 3 || (parts.length === 2 && parts.every(w => w.length >= 2));
   }
 
   // ------------------------------------------------------------- the read

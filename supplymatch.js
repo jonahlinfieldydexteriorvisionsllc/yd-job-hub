@@ -478,6 +478,42 @@
     });
     return headC >= 0.7 && got / w.total >= 0.5;
   }
+  // Whether a bought line's words name the thing an estimate line is: read
+  // the other way round from likeness, for a receipt that names a thing its
+  // own way, whose last word is no help ("64 sq ft tahoe pavers cascade
+  // color" is the estimate's pavers; "AC2 4x4x10' prefinished CedarTone
+  // pressure treated" its timbers). The estimate's word for what it is
+  // spelled out in the receipt (never a word one letter off: a travel fee is
+  // not gravel), half its words there, no size that disagrees (a 2x10 is not
+  // the 4x4 line), and no accessory in the receipt the estimate doesn't name
+  // (fabric pins are not the fabric; what comes after "with" is included).
+  // -> {rank, score} or null. quoted.js, when likeness found nothing.
+  const ACCESSORY = ['pin', 'staple', 'stake', 'spike', 'connector', 'coupling', 'adapter', 'elbow', 'tee', 'cap', 'clip',
+    'bracket', 'screw', 'nail', 'bolt', 'anchor', 'glue', 'adhesive', 'sealer', 'hinge', 'guard', 'plug', 'reducer', 'fitting'];
+  function within(name, text) {
+    const key = String(name || '');
+    let w = wantKept.get(key);
+    if (!w) { if (wantKept.size > 2000) wantKept.clear(); w = wanting(key); wantKept.set(key, w); }
+    if (!w.want.length || !w.head) return null;
+    const own = String(text || '').split(/\s+(?:with|w\/)\s+/i)[0];
+    const sp = specs(own), have = words(sp.rest);
+    if (!have.length) return null;
+    const hi = w.want.indexOf(w.head);
+    if (have.indexOf(w.head) === -1 && !runTogether(w.want, hi, have)) return null;
+    let got = 0;
+    w.want.forEach((x, i) => {
+      let c = credit(x, have);
+      if (!c.exact && runTogether(w.want, i, have)) c = { c: 1 };
+      got += c.c * w.weight(x);
+    });
+    const score = got / w.total;
+    if (score < 0.5) return null;
+    const fit = specFit(w.wantSpecs, sp);
+    if (fit < 0) return null;
+    const named = w.want.concat(words(specs(key).rest));
+    if (have.some(h => ACCESSORY.indexOf(h) !== -1 && named.indexOf(h) === -1)) return null;
+    return { rank: score + fit * 0.15, score: score };
+  }
 
   // { sure: {id, qty, unit, by} | null, options: [id, ...] } for a material
   // {name, qty, unit}. cat: YDSupplies.catalog(). skip: kinds never offered
@@ -666,5 +702,5 @@
                      oneEach: u => ONE_EACH.indexOf(unitKey(u)) !== -1,
                      pack: pack, packFromName: packFromName, partByKind: partByKind, readsAsWork: readsAsWork,
                      plainSeed: plainSeed, isGrassSeed: isGrassSeed, famOf: famOf, biggestBag: biggestBag,
-                     usualSeed: usualSeed, namedIn: namedIn, likeness: likeness, saidIn: saidIn };
+                     usualSeed: usualSeed, namedIn: namedIn, likeness: likeness, saidIn: saidIn, within: within };
 })();
