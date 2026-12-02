@@ -364,7 +364,7 @@
     // Without the word matcher (an older supplymatch.js still cached) every
     // line would read "not quoted": compare nothing rather than that.
     const out = { compared: lines.length > 0 && !!(window.YDMatch && YDMatch.likeness && YDMatch.saidIn), rows: rows, lines: [],
-      totals: { items: 0, quoted: 0, not: 0, over: 0, change: 0, charges: 0 } };
+      totals: { items: 0, quoted: 0, not: 0, over: 0, change: 0, charges: 0, twice: 0, twiceN: 0 } };
     const T = out.totals;
     rows.forEach(r => { if (r.kind === 'charge' || (FEELIKE[r.kind] && !r.onto.length)) T.charges += r.allIn; });
     const mats = rows.filter(r => r.kind === 'item');
@@ -372,9 +372,21 @@
     if (!out.compared) return out;
     const date = r => String(r.m.date || '');
     const used = new Map();
+    // A line he typed that is to the cent a receipt on this job, or a line of
+    // one with a word in common (doubles.js, All Jobs → Costs counted twice),
+    // is the same purchase again: counted, it reads as twice what was bought.
+    const twice = new Map();
+    try {
+      if (window.YDDoubles && YDDoubles.onJob) YDDoubles.onJob(job, {}).forEach(d => { if (d.kind === 'whole' || d.kind === 'line') twice.set(d.row, d.other); });
+    } catch (err) { /* without it every line is counted, as before */ }
     mats.slice().sort((a, b) => date(a) < date(b) ? -1 : date(a) > date(b) ? 1 : a.i - b.i).forEach(r => {
       // A credit or a return is money back, not something bought.
       if (!(r.allIn > 0)) { r.status = ''; r.quoted = 0; r.over = 0; r.to = ''; return; }
+      if (twice.has(r.m)) {
+        r.status = 'twice'; r.quoted = 0; r.over = 0; r.to = ''; r.twice = twice.get(r.m);
+        T.twice += r.allIn; T.twiceN++;
+        return;
+      }
       const ms = measure(readQty(r.m.qty, r.m.unit));
       const l = lineFor(r.m, lines, cat, ms);
       r.line = l;
@@ -430,6 +442,12 @@
     const r = res.rows[i];
     if (!r || r.kind !== 'item' || !r.status || r.status === 'quoted') return '';
     if (r.status === 'not') return '<span class="change-tag" title="Not on the estimate, the order list or the change order">not quoted</span>';
+    if (r.status === 'twice') {
+      const o = r.twice || {};
+      const said = 'Typed in by hand, and the same as ' + (o.name ? 'the ' + o.name + ' receipt' : 'a receipt') + (o.date ? ' of ' + String(o.date).slice(0, 10) : '') +
+        ' on this job, so it isn’t counted again here. All Jobs → Costs counted twice takes one off.';
+      return '<span class="change-tag twice" title="' + e(said) + '">on a receipt too</span>';
+    }
     // Part of it quoted: how much of it wasn't, with its tax and fees.
     const part = r.quoted > 0 ? moneyC(r.over) + ' ' : '';
     if (r.status === 'change') return '<span class="change-tag co" title="Named on the change order">' + (part ? part + 'on the change order' : 'change order') + '</span>';
@@ -516,6 +534,9 @@
       h += '<div class="mat-unq-co">On the change order: ' + moneyC(T.change) + ' <span class="muted">— ' + e(boughtNames(went)) +
         (went.some(r => r.quoted > 0) ? ' (what went past the estimate)' : '') + '</span></div>';
     }
+    if (T.twiceN) h += '<div class="mat-unq-co">' + T.twiceN + (T.twiceN === 1 ? ' line typed in by hand is' : ' lines typed in by hand are') +
+      ' the same as a receipt’s on this job (' + moneyC(T.twice) + ') and not counted again here. <span class="muted">All Jobs → 🔁 Costs counted twice takes ' +
+      (T.twiceN === 1 ? 'it' : 'them') + ' off.</span></div>';
     h += '<div class="mat-unq-foot muted">' + (T.charges ? 'Delivery, handling and deposits: ' + moneyC(T.charges) + ', not counted as materials. ' : '') +
       'Card fees, fuel surcharges and sales tax are added to the lines they were charged on. ' +
       'Up to ' + Math.round(SCALE * 100) + '% over the estimate’s amount counts as the yard’s scale.</div>';
