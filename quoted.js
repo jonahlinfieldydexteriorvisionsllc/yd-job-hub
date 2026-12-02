@@ -400,21 +400,25 @@
       items.push({ cents: b.cents, html: '<b>' + e(shortName(b.name)) + '</b> — ' + moneyC(b.cents) +
         ' <span class="muted">· not on the estimate' + (b.n > 1 ? ' · bought ' + b.n + ' times' : b.where ? ' · ' + e(String(b.where).split(' #')[0]) : '') + '</span>' });
     });
-    // More than the estimate has: one entry per estimate line.
+    // More than the estimate has: one entry per estimate line, named as the
+    // receipts name what went over it.
+    const boughtNames = rows => {
+      const out = [];
+      rows.forEach(r => { const n = shortName(r.m.item); if (out.indexOf(n) === -1) out.push(n); });
+      return out.join(', ');
+    };
     res.lines.forEach(L => {
-      const over = L.rows.reduce((s, r) => s + (r.to === 'over' ? r.over : 0), 0);
+      const went = L.rows.filter(r => r.to === 'over' && r.over);
+      const over = went.reduce((s, r) => s + r.over, 0);
       if (!over) return;
-      items.push({ cents: over, html: '<b>' + e(shortName(L.name)) + '</b> — ' + moneyC(over) +
-        ' <span class="muted">· estimate ' + e(amountWords(L.cap, L.ms)) + ', bought ' + e(amountWords(L.bought, L.ms)) + '</span>' });
+      items.push({ cents: over, html: '<span title="On the estimate: ' + e(L.name) + '"><b>' + e(boughtNames(went)) + '</b> — ' + moneyC(over) +
+        ' <span class="muted">· more than quoted: estimate ' + e(amountWords(L.cap, L.ms)) + ', bought ' + e(amountWords(L.bought, L.ms)) + '</span></span>' });
     });
     if (items.length) h += '<ul class="mat-unq-list">' + items.sort((a, b) => b.cents - a.cents).map(x => '<li>' + x.html + '</li>').join('') + '</ul>';
     if (T.change) {
-      const names = [];
-      mats.filter(r => r.to === 'change').forEach(r => {
-        const n = shortName(r.line ? r.line.names[0] : r.m.item);
-        if (names.indexOf(n) === -1) names.push(n);
-      });
-      h += '<div class="mat-unq-co">On the change order (billed): ' + moneyC(T.change) + ' <span class="muted">— ' + e(names.join(', ')) + '</span></div>';
+      const went = mats.filter(r => r.to === 'change' && r.over);
+      h += '<div class="mat-unq-co">On the change order (billed): ' + moneyC(T.change) + ' <span class="muted">— ' + e(boughtNames(went)) +
+        (went.some(r => r.quoted > 0) ? ' (what went past the estimate)' : '') + '</span></div>';
     }
     h += '<div class="mat-unq-foot muted">' + (T.charges ? 'Delivery, handling and deposits: ' + moneyC(T.charges) + ', not counted as materials. ' : '') +
       'Card fees, fuel surcharges and sales tax are added to the lines they were charged on.</div>';

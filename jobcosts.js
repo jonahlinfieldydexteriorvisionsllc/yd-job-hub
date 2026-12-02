@@ -122,8 +122,9 @@
   // lines -- wherever most of its money went.
   function purchases(job) {
     const recs = window.YDReceipts && YDReceipts.all ? YDReceipts.all() || {} : {};
-    const list = (Array.isArray(job.materials) ? job.materials : []).filter(m => m && typeof m === 'object')
-      .map(m => ({ m: m, cents: toCents(m.price), kind: m.receiptId && recs[m.receiptId] ? String(recs[m.receiptId].kind || '') : '' }))
+    const mats = Array.isArray(job.materials) ? job.materials : [];
+    const list = mats.map((m, i) => ({ m: m, i: i })).filter(p => p.m && typeof p.m === 'object')
+      .map(p => ({ m: p.m, i: p.i, cents: toCents(p.m.price), kind: p.m.receiptId && recs[p.m.receiptId] ? String(recs[p.m.receiptId].kind || '') : '' }))
       .filter(p => p.cents !== null && p.cents !== 0);
     const bySplit = {};
     list.forEach(p => {
@@ -151,8 +152,29 @@
       if (rest) p.bucket = rest;
       else if (SURCHARGE.test(String(p.m.item || ''))) p.bucket = 'delivery';
     });
-    return list;
+    // Better, where quoted.js has read the receipt: a sales tax, card fee or
+    // fuel surcharge line counts where the lines it was charged on count
+    // (a 10% fuel surcharge on the delivery is delivery; a card fee on a
+    // receipt of materials and a delivery is shared between the two, as
+    // charged). Jonah (1 Dec 2026): "i want credit card processing fees
+    // matched to which items theyre for same with fuel surcharges."
+    let rows = null;
+    try { rows = window.YDQuoted && YDQuoted.spread ? YDQuoted.spread(mats) : null; } catch (e) { rows = null; }
+    if (!rows) return list;
+    const at = {};
+    list.forEach(p => { at[p.i] = p; });
+    const out = [];
+    list.forEach(p => {
+      const r = rows[p.i];
+      if (!r || !FEE_LINE[r.kind] || !r.onto.length) { out.push(p); return; }
+      const parts = {};
+      r.onto.forEach(o => { const b = at[o.i] ? at[o.i].bucket : p.bucket; parts[b] = (parts[b] || 0) + o.cents; });
+      const keys = Object.keys(parts).filter(b => parts[b]);
+      keys.forEach(b => out.push({ m: p.m, i: p.i, cents: parts[b], kind: p.kind, bucket: b, feePart: true, share: keys.length > 1 }));
+    });
+    return out;
   }
+  const FEE_LINE = { tax: 1, fee: 1, surcharge: 1 };
   const SURCHARGE = /\bsur-?charges?\b/i;
 
   // -------------------------------------------------------- by hand
@@ -531,7 +553,7 @@
       (key === 'fuel' ? (a.trips && a.trips.cents !== null ? note('the trips come to ' + money(a.trips.cents)) : '')
         : a.found != null ? note('the app found ' + money(a.found)) : '');
     if (a.source === 'app') {
-      const n = (m.act.lines[key] || []).filter(p => !isTaxLine(p.m)).length;
+      const n = (m.act.lines[key] || []).filter(p => !isTaxLine(p.m) && !p.feePart).length;
       const from = key === 'subs' && m.act.sub
         ? plural(m.act.sub.visits, 'visit', 'visits') + ' this season' + (n ? ' + ' + plural(n, 'purchase', 'purchases') : '')
         : plural(n, 'purchase', 'purchases');
@@ -685,7 +707,8 @@
     COSTS.forEach(([k, name]) => {
       const list = a.lines[k] || [];
       if (!list.length) return;
-      const shown = list.slice(0, 25).map(p => esc(String(p.m.item || 'Item')) + (p.m.location ? ' <span class="muted">(' + esc(p.m.location) + ')</span>' : '') +
+      const shown = list.slice(0, 25).map(p => esc(String(p.m.item || 'Item')) + (p.share ? ' <span class="muted">(its share)</span>' : '') +
+        (p.m.location ? ' <span class="muted">(' + esc(p.m.location) + ')</span>' : '') +
         ' ' + esc(money(p.cents))).join(' · ');
       parts.push('<li><b>' + esc(k === 'fuel' ? 'Gas bought for this job (not added — fuel is figured from the trips)' : name) + ':</b> ' + shown +
         (list.length > 25 ? ' · and ' + (list.length - 25) + ' more' : '') + '</li>');
