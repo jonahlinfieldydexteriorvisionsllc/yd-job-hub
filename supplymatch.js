@@ -478,6 +478,94 @@
     });
     return headC >= 0.7 && got / w.total >= 0.5;
   }
+  // Whether a bought line's words name the thing an estimate line is: read
+  // the other way round from likeness, for a receipt that names a thing its
+  // own way, whose last word is no help ("64 sq ft tahoe pavers cascade
+  // color" is the estimate's pavers; "AC2 4x4x10' prefinished CedarTone
+  // pressure treated" its timbers). The estimate's word for what it is
+  // spelled out in the receipt (never a word one letter off: a travel fee is
+  // not gravel), half its words there, no size that disagrees (a 2x10 is not
+  // the 4x4 line), and no accessory in the receipt the estimate doesn't name
+  // (fabric pins are not the fabric; what comes after "with" is included).
+  // -> {rank, score} or null. quoted.js, when likeness found nothing.
+  const ACCESSORY = ['pin', 'staple', 'stake', 'spike', 'connector', 'coupling', 'adapter', 'elbow', 'tee', 'cap', 'clip',
+    'bracket', 'screw', 'nail', 'bolt', 'anchor', 'glue', 'adhesive', 'sealer', 'hinge', 'guard', 'plug', 'reducer', 'fitting'];
+  const GENERIC = ['rental', 'fee', 'service', 'material', 'supply', 'screw', 'nail', 'bolt', 'item', 'product', 'part'];
+  // After the word for what a receipt line is, a store writes its colour,
+  // how it comes, what it's sold as and the standard it meets ("tahoe pavers
+  // cascade color", "edger block tan", "dumpster rental", "fire pit block
+  // only", "drain pipe ASTM D3034"): none of these is the thing.
+  const TAIL = ['only', 'astm', 'ansi', 'sch', 'schedule', 'nsf',
+    'color', 'colour', 'blend', 'finish', 'mix', 'rental', 'rent', 'set', 'block', 'blanket', 'count', 'ct', 'pk',
+    'pack', 'pkg', 'case', 'black', 'brown', 'red', 'tan', 'gray', 'grey', 'white', 'blue', 'green', 'charcoal', 'buff',
+    'beige', 'cream', 'gold', 'silver', 'bronze', 'natural', 'earth', 'dark', 'clear'];
+  const SHADE = ['color', 'colour', 'blend', 'finish'];   // the word before is the colour's name
+  // The receipt line's own word for what it is: its last word, past those.
+  function thingWord(have, head) {
+    let k = have.length - 1;
+    while (k > 0 && have[k] !== head) {
+      const h = have[k];
+      if (SHADE.indexOf(h) !== -1) { k -= have[k - 1] === head ? 1 : 2; continue; }
+      if (TAIL.indexOf(h) !== -1 || FILLER.indexOf(h) !== -1 || /\d/.test(h)) { k--; continue; }
+      break;
+    }
+    return have[Math.max(k, 0)];
+  }
+  // Whether that word is one of an estimate line's (or its trade word, or
+  // two of them run together: "firepit").
+  const isNamed = (last, named) => named.indexOf(last) !== -1 || (SYN[last] || []).some(s => named.indexOf(s) !== -1) ||
+    (last.length >= 5 && named.join('').indexOf(last) !== -1);
+  // Its word for what it is, read off the whole line and off the part before
+  // a comma ("Fire Pit Kit, Grand": the model comes after it). Either does.
+  function thingNamed(own, named, head) {
+    const parts = [own];
+    const first = String(own || '').split(',')[0];
+    if (first !== own) parts.push(first);
+    return parts.some(p => { const h = words(specs(p).rest); return h.length > 0 && isNamed(thingWord(h, head), named); });
+  }
+  // Whether the thing a receipt line is, by its own word for it, is one the
+  // estimate line names. Most of a receipt's other words being there isn't
+  // enough: "wall block adhesive" is not the wall block. quoted.js.
+  function namesThing(text, name) {
+    const own = bare(String(text || '').split(/\s+(?:with|w\/)\s+/i)[0]);
+    return thingNamed(own, words(specs(bare(name)).rest).concat(words(specs(String(name || '')).rest)), null);
+  }
+  function within(name, text) {
+    const key = String(name || '');
+    let w = wantKept.get(key);
+    if (!w) { if (wantKept.size > 2000) wantKept.clear(); w = wanting(key); wantKept.set(key, w); }
+    if (!w.want.length || !w.head) return null;
+    // Its own name only: not the notes after a dash ("Concrete/Roofing
+    // Material - Concrete/Blacktop/Dirt" is a dump charge, not fill dirt).
+    const own = bare(String(text || '').split(/\s+(?:with|w\/)\s+/i)[0]);
+    const sp = specs(own), have = words(sp.rest);
+    if (!have.length) return null;
+    const hi = w.want.indexOf(w.head);
+    if (have.indexOf(w.head) === -1 && !runTogether(w.want, hi, have)) return null;
+    let got = 0, other = false;
+    w.want.forEach((x, i) => {
+      let c = credit(x, have);
+      if (!c.exact && runTogether(w.want, i, have)) c = { c: 1 };
+      got += c.c * w.weight(x);
+      if (x !== w.head && !w.optional(x) && c.c >= 0.8) other = true;
+    });
+    const score = got / w.total;
+    if (score < 0.5) return null;
+    // A word that says only what kind of thing it is ("rental", "screws")
+    // needs another to agree: an excavator rental is not the dumpster
+    // rental, structural screws are not the connector screws.
+    if (GENERIC.indexOf(w.head) !== -1 && !other) return null;
+    const fit = specFit(w.wantSpecs, sp);
+    if (fit < 0) return null;
+    const named = w.want.concat(words(specs(key).rest));
+    if (have.some(h => ACCESSORY.indexOf(h) !== -1 && named.indexOf(h) === -1)) return null;
+    // The thing the receipt line is has to be one the estimate line names: a
+    // paver edge restraint, a gravel rake or a drain pipe adapter only uses
+    // the estimate's word. (A long word run together, "firepit", may be two
+    // of the estimate's.)
+    if (!thingNamed(own, named, w.head)) return null;
+    return { rank: score + fit * 0.15, score: score };
+  }
 
   // { sure: {id, qty, unit, by} | null, options: [id, ...] } for a material
   // {name, qty, unit}. cat: YDSupplies.catalog(). skip: kinds never offered
@@ -666,5 +754,5 @@
                      oneEach: u => ONE_EACH.indexOf(unitKey(u)) !== -1,
                      pack: pack, packFromName: packFromName, partByKind: partByKind, readsAsWork: readsAsWork,
                      plainSeed: plainSeed, isGrassSeed: isGrassSeed, famOf: famOf, biggestBag: biggestBag,
-                     usualSeed: usualSeed, namedIn: namedIn, likeness: likeness, saidIn: saidIn };
+                     usualSeed: usualSeed, namedIn: namedIn, likeness: likeness, saidIn: saidIn, within: within, namesThing: namesThing };
 })();

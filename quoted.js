@@ -22,7 +22,9 @@
 //     materials: counted on their own, never "not quoted";
 //   - a material is the estimate line that is the same Supplies item, else
 //     the one written most alike (supplymatch.js likeness: plurals, trade
-//     words, the word for what it is), and is quoted up to the amount the
+//     words, the word for what it is), else the one whose thing its words
+//     name (within: "tahoe pavers cascade color" is the pavers), and is
+//     quoted up to the amount the
 //     estimate has (5% over is the yard's scale, not more bought). What goes
 //     past it, or what is on no line, is on the change order when the
 //     change order names it (the invoice's change-order lines, the job's
@@ -47,7 +49,7 @@
   // card or a card table is something bought.
   const CARD_FEE = /\b(credit|debit)\s*card\b.*\b(fee|surcharge|charge)s?\b|\bcard\s+(processing\s+)?(fee|surcharge)s?\b|\bprocessing\s+fees?\b|\bconvenience\s+fees?\b/i;
   const SURCHARGE = /\bsur-?charges?\b/i;
-  const CHARGE = /\b(delivery|deliveries|freight|shipping|handling|forklift|curbside|deposits?|drop[- ]off\s+fee|unload(ing)?\s+fee|crane|boom\s+truck)\b/i;
+  const CHARGE = /\b(delivery|deliveries|freight|shipping|handling|forklift|curbside|deposits?|drop[- ]off\s+fee|unload(ing)?\s+fee|crane|boom\s+truck|travel\s+fees?|service\s+fees?|trip\s+charges?)\b/i;
   function kindOf(m) {
     const t = String((m && m.item) || '');
     if (TAX.test(t)) return 'tax';
@@ -188,6 +190,18 @@
 
   // ----------------------------------------------------------- the quote
 
+  // Dimension lumber goes by its size: "Pressure-treated 2x10x12 pine" and
+  // "2x10x12 PT lumber" are the same board, whatever else each says, and
+  // two estimate lines of one board ("4x4x10 wall lumber", "4x4x10 posts")
+  // are one stock. '' for anything that isn't wood with three sizes.
+  const WOOD = /\b(lumber|pine|cedar|fir|spruce|timbers?|boards?|posts?|pt|treated|wood|cedar-?tone|s4s|studs?|joists?|planks?)\b/i;
+  function lumberKey(s) {
+    const t = String(s || '');
+    if (!WOOD.test(t)) return '';
+    const m = t.match(/(?:^|[^\d.\/])(\d{1,2})\s*[x×]\s*(\d{1,2})\s*[x×]\s*(\d{1,2})(?![\d.\/])/i);
+    return m ? m[1] + 'x' + m[2] + 'x' + m[3] : '';
+  }
+
   // The estimate's materials, and the order list (lines made from the
   // estimate or a file, or added there): one line per thing, the estimate's
   // amount first.
@@ -195,12 +209,15 @@
     const lines = [];
     const items = (cat && cat.items) || {};
     const keyOf = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-    const find = (sid, name) => lines.find(l => (sid && l.sids.indexOf(sid) !== -1) || (name && l.keys.indexOf(keyOf(name)) !== -1));
+    const find = (sid, name) => lines.find(l => (sid && l.sids.indexOf(sid) !== -1) || (name && l.keys.indexOf(keyOf(name)) !== -1) ||
+      (lumberKey(name) && l.lks.indexOf(lumberKey(name)) !== -1));
     const add = (sid, name, q, src) => {
       const nm = String(name || (sid && items[sid] && items[sid].name) || '').trim();
       if (!nm && !sid) return;
       let l = find(sid, nm);
-      if (!l) { l = { n: lines.length, names: [], keys: [], sids: [], qtys: [] }; lines.push(l); }
+      if (!l) { l = { n: lines.length, names: [], keys: [], sids: [], qtys: [], lks: [] }; lines.push(l); }
+      const lk = lumberKey(nm);
+      if (lk && l.lks.indexOf(lk) === -1) l.lks.push(lk);
       if (nm && l.keys.indexOf(keyOf(nm)) === -1) { l.names.push(nm); l.keys.push(keyOf(nm)); }
       if (sid && l.sids.indexOf(sid) === -1) l.sids.push(sid);
       const ms = measure(q);
@@ -285,20 +302,55 @@
       const l = lines.find(x => x.sids.indexOf(sid) !== -1);
       if (l) return l;
     }
+    // A board: the line of that size, and never a line of another size.
+    const lk = lumberKey(m.item);
+    if (lk) {
+      const l = lines.find(x => x.lks.indexOf(lk) !== -1);
+      if (l) return l;
+    }
+    const otherBoard = l => !!lk && l.lks.length > 0 && l.lks.indexOf(lk) === -1;
     if (!window.YDMatch || !YDMatch.likeness) return null;
     let best = null;
     lines.forEach(l => {
+      if (otherBoard(l)) return;
       let f = null;
       l.items.forEach(it => {
         const x = YDMatch.likeness(String(m.item || ''), it);
-        // The word for what it is with a third of the rest, or half of them.
-        if (x && (x.score >= 0.5 || (x.headC >= 0.7 && x.score >= 0.3)) && (!f || x.rank > f.rank)) f = x;
+        // The word for what it is with a third of the rest; or half of them
+        // when its own word for what it is (past colours and pack words) is
+        // still the estimate's: "Holland pavers charcoal" is the pavers,
+        // "wall block adhesive" is not the wall block.
+        const ok = x && (x.headC >= 0.7 ? x.score >= 0.3
+          : x.score >= 0.5 && (!YDMatch.namesThing || YDMatch.namesThing(String(m.item || ''), it.name)));
+        if (ok && (!f || x.rank > f.rank)) f = x;
+      });
+      if (!f) return;
+      const cmp = l.qtys.some(q => compares(q, ms)) ? 1 : 0;
+      if (!best || f.rank > best.rank + 1e-9 || (Math.abs(f.rank - best.rank) <= 1e-9 && cmp > best.cmp)) best = { l: l, rank: f.rank, cmp: cmp };
+    });
+    if (best || !YDMatch.within || severalThings(m.item)) return best ? best.l : null;
+    // Read the other way: the estimate line whose thing the receipt names
+    // (supplymatch.js within). Not for a line naming several things -- one
+    // of them on the estimate doesn't make the rest quoted.
+    lines.forEach(l => {
+      if (otherBoard(l)) return;
+      let f = null;
+      l.items.forEach(it => {
+        const x = YDMatch.within(it.name, String(m.item || ''));
+        if (x && (!f || x.rank > f.rank)) f = x;
       });
       if (!f) return;
       const cmp = l.qtys.some(q => compares(q, ms)) ? 1 : 0;
       if (!best || f.rank > best.rank + 1e-9 || (Math.abs(f.rank - best.rank) <= 1e-9 && cmp > best.cmp)) best = { l: l, rank: f.rank, cmp: cmp };
     });
     return best ? best.l : null;
+  }
+  // "4.5yd walnut brown mulch, 2.5 ton granite boulders": a line typed for
+  // several things at once (three parts, or two of two words or more).
+  function severalThings(text) {
+    const parts = String(text || '').split(/[,;+&]| and /i)
+      .map(s => s.replace(/\([^)]*\)/g, ' ').match(/[a-z]{2,}/gi) || []).filter(w => w.length);
+    return parts.length >= 3 || (parts.length === 2 && parts.every(w => w.length >= 2));
   }
 
   // ------------------------------------------------------------- the read
@@ -317,7 +369,7 @@
     // Without the word matcher (an older supplymatch.js still cached) every
     // line would read "not quoted": compare nothing rather than that.
     const out = { compared: lines.length > 0 && !!(window.YDMatch && YDMatch.likeness && YDMatch.saidIn), rows: rows, lines: [],
-      totals: { items: 0, quoted: 0, not: 0, over: 0, change: 0, charges: 0 } };
+      totals: { items: 0, quoted: 0, not: 0, over: 0, change: 0, charges: 0, twice: 0, twiceN: 0 } };
     const T = out.totals;
     rows.forEach(r => { if (r.kind === 'charge' || (FEELIKE[r.kind] && !r.onto.length)) T.charges += r.allIn; });
     const mats = rows.filter(r => r.kind === 'item');
@@ -325,9 +377,21 @@
     if (!out.compared) return out;
     const date = r => String(r.m.date || '');
     const used = new Map();
+    // A line he typed that is to the cent a receipt on this job, or a line of
+    // one with a word in common (doubles.js, All Jobs → Costs counted twice),
+    // is the same purchase again: counted, it reads as twice what was bought.
+    const twice = new Map();
+    try {
+      if (window.YDDoubles && YDDoubles.onJob) YDDoubles.onJob(job, {}).forEach(d => { if (d.kind === 'whole' || d.kind === 'line') twice.set(d.row, d.other); });
+    } catch (err) { /* without it every line is counted, as before */ }
     mats.slice().sort((a, b) => date(a) < date(b) ? -1 : date(a) > date(b) ? 1 : a.i - b.i).forEach(r => {
       // A credit or a return is money back, not something bought.
       if (!(r.allIn > 0)) { r.status = ''; r.quoted = 0; r.over = 0; r.to = ''; return; }
+      if (twice.has(r.m)) {
+        r.status = 'twice'; r.quoted = 0; r.over = 0; r.to = ''; r.twice = twice.get(r.m);
+        T.twice += r.allIn; T.twiceN++;
+        return;
+      }
       const ms = measure(readQty(r.m.qty, r.m.unit));
       const l = lineFor(r.m, lines, cat, ms);
       r.line = l;
@@ -383,6 +447,12 @@
     const r = res.rows[i];
     if (!r || r.kind !== 'item' || !r.status || r.status === 'quoted') return '';
     if (r.status === 'not') return '<span class="change-tag" title="Not on the estimate, the order list or the change order">not quoted</span>';
+    if (r.status === 'twice') {
+      const o = r.twice || {};
+      const said = 'Typed in by hand, and the same as ' + (o.name ? 'the ' + o.name + ' receipt' : 'a receipt') + (o.date ? ' of ' + String(o.date).slice(0, 10) : '') +
+        ' on this job, so it isn’t counted again here. All Jobs → Costs counted twice takes one off.';
+      return '<span class="change-tag twice" title="' + e(said) + '">on a receipt too</span>';
+    }
     // Part of it quoted: how much of it wasn't, with its tax and fees.
     const part = r.quoted > 0 ? moneyC(r.over) + ' ' : '';
     if (r.status === 'change') return '<span class="change-tag co" title="Named on the change order">' + (part ? part + 'on the change order' : 'change order') + '</span>';
@@ -469,6 +539,9 @@
       h += '<div class="mat-unq-co">On the change order: ' + moneyC(T.change) + ' <span class="muted">— ' + e(boughtNames(went)) +
         (went.some(r => r.quoted > 0) ? ' (what went past the estimate)' : '') + '</span></div>';
     }
+    if (T.twiceN) h += '<div class="mat-unq-co">' + T.twiceN + (T.twiceN === 1 ? ' line typed in by hand is' : ' lines typed in by hand are') +
+      ' the same as a receipt’s on this job (' + moneyC(T.twice) + ') and not counted again here. <span class="muted">All Jobs → 🔁 Costs counted twice takes ' +
+      (T.twiceN === 1 ? 'it' : 'them') + ' off.</span></div>';
     h += '<div class="mat-unq-foot muted">' + (T.charges ? 'Delivery, handling and deposits: ' + moneyC(T.charges) + ', not counted as materials. ' : '') +
       'Card fees, fuel surcharges and sales tax are added to the lines they were charged on. ' +
       'Up to ' + Math.round(SCALE * 100) + '% over the estimate’s amount counts as the yard’s scale.</div>';

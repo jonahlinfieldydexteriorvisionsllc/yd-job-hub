@@ -144,5 +144,7 @@
   window.dblOpen = function (key) { const j = jobOf(key); if (j && typeof loadJob === 'function') loadJob(j._id); };
 
   ['yd-jobs-changed', 'yd-receipts', 'yd-auth'].forEach(ev => document.addEventListener(ev, soon));
-  window.YDDoubles = { draw: soon, find: find };
+  // onJob for one job: Materials & Purchases (quoted.js) leaves a typed line
+  // that is surely a receipt's again out of what was bought.
+  window.YDDoubles = { draw: soon, find: find, onJob: onJob };
 })();
