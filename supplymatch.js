@@ -490,24 +490,32 @@
   // -> {rank, score} or null. quoted.js, when likeness found nothing.
   const ACCESSORY = ['pin', 'staple', 'stake', 'spike', 'connector', 'coupling', 'adapter', 'elbow', 'tee', 'cap', 'clip',
     'bracket', 'screw', 'nail', 'bolt', 'anchor', 'glue', 'adhesive', 'sealer', 'hinge', 'guard', 'plug', 'reducer', 'fitting'];
+  const GENERIC = ['rental', 'fee', 'service', 'material', 'supply', 'screw', 'nail', 'bolt', 'item', 'product', 'part'];
   function within(name, text) {
     const key = String(name || '');
     let w = wantKept.get(key);
     if (!w) { if (wantKept.size > 2000) wantKept.clear(); w = wanting(key); wantKept.set(key, w); }
     if (!w.want.length || !w.head) return null;
-    const own = String(text || '').split(/\s+(?:with|w\/)\s+/i)[0];
+    // Its own name only: not the notes after a dash ("Concrete/Roofing
+    // Material - Concrete/Blacktop/Dirt" is a dump charge, not fill dirt).
+    const own = bare(String(text || '').split(/\s+(?:with|w\/)\s+/i)[0]);
     const sp = specs(own), have = words(sp.rest);
     if (!have.length) return null;
     const hi = w.want.indexOf(w.head);
     if (have.indexOf(w.head) === -1 && !runTogether(w.want, hi, have)) return null;
-    let got = 0;
+    let got = 0, other = false;
     w.want.forEach((x, i) => {
       let c = credit(x, have);
       if (!c.exact && runTogether(w.want, i, have)) c = { c: 1 };
       got += c.c * w.weight(x);
+      if (x !== w.head && !w.optional(x) && c.c >= 0.8) other = true;
     });
     const score = got / w.total;
     if (score < 0.5) return null;
+    // A word that says only what kind of thing it is ("rental", "screws")
+    // needs another to agree: an excavator rental is not the dumpster
+    // rental, structural screws are not the connector screws.
+    if (GENERIC.indexOf(w.head) !== -1 && !other) return null;
     const fit = specFit(w.wantSpecs, sp);
     if (fit < 0) return null;
     const named = w.want.concat(words(specs(key).rest));
