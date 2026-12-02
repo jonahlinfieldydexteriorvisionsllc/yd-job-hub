@@ -449,12 +449,17 @@
     return { info, exact, headC, score, fit, rank: score + fit * 0.15 + (isHeadOf(it.name, w.head) ? 0.2 : 0) };
   }
   // How alike a name and one thing written another way are: match()'s own
-  // score (sizes and the word for what it is in), 0 when they aren't the
-  // same thing. it: {id, name, also} -- a line of an estimate, with its
-  // Supplies item's names in `also` (quoted.js: what was bought against what
-  // was quoted). headC: how well the word for what it is was there.
+  // score (sizes and the word for what it is in), null when they aren't the
+  // same thing. it: {id, name, also} -- one name of an estimate line, or its
+  // Supplies item with what that is also called (quoted.js: what was bought
+  // against what was quoted). headC: how well the word for what it is was
+  // there.
+  const wantKept = new Map();   // name -> wanting(name): one bought line is held up to every line of its estimate
   function likeness(name, it) {
-    const f = it && it.name ? fits(wanting(name), it) : null;
+    const key = String(name || '');
+    let w = wantKept.get(key);
+    if (!w) { if (wantKept.size > 2000) wantKept.clear(); w = wanting(key); wantKept.set(key, w); }
+    const f = it && it.name ? fits(w, it) : null;
     return f ? { rank: f.rank, score: f.score, headC: f.headC } : null;
   }
   // Whether a name's thing is in some words -- a change order's "Installation
