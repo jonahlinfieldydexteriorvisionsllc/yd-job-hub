@@ -190,6 +190,18 @@
 
   // ----------------------------------------------------------- the quote
 
+  // Dimension lumber goes by its size: "Pressure-treated 2x10x12 pine" and
+  // "2x10x12 PT lumber" are the same board, whatever else each says, and
+  // two estimate lines of one board ("4x4x10 wall lumber", "4x4x10 posts")
+  // are one stock. '' for anything that isn't wood with three sizes.
+  const WOOD = /\b(lumber|pine|cedar|fir|spruce|timbers?|boards?|posts?|pt|treated|wood|cedar-?tone|s4s|studs?|joists?|planks?)\b/i;
+  function lumberKey(s) {
+    const t = String(s || '');
+    if (!WOOD.test(t)) return '';
+    const m = t.match(/(?:^|[^\d.\/])(\d{1,2})\s*[x×]\s*(\d{1,2})\s*[x×]\s*(\d{1,2})(?![\d.\/])/i);
+    return m ? m[1] + 'x' + m[2] + 'x' + m[3] : '';
+  }
+
   // The estimate's materials, and the order list (lines made from the
   // estimate or a file, or added there): one line per thing, the estimate's
   // amount first.
@@ -197,12 +209,15 @@
     const lines = [];
     const items = (cat && cat.items) || {};
     const keyOf = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-    const find = (sid, name) => lines.find(l => (sid && l.sids.indexOf(sid) !== -1) || (name && l.keys.indexOf(keyOf(name)) !== -1));
+    const find = (sid, name) => lines.find(l => (sid && l.sids.indexOf(sid) !== -1) || (name && l.keys.indexOf(keyOf(name)) !== -1) ||
+      (lumberKey(name) && l.lks.indexOf(lumberKey(name)) !== -1));
     const add = (sid, name, q, src) => {
       const nm = String(name || (sid && items[sid] && items[sid].name) || '').trim();
       if (!nm && !sid) return;
       let l = find(sid, nm);
-      if (!l) { l = { n: lines.length, names: [], keys: [], sids: [], qtys: [] }; lines.push(l); }
+      if (!l) { l = { n: lines.length, names: [], keys: [], sids: [], qtys: [], lks: [] }; lines.push(l); }
+      const lk = lumberKey(nm);
+      if (lk && l.lks.indexOf(lk) === -1) l.lks.push(lk);
       if (nm && l.keys.indexOf(keyOf(nm)) === -1) { l.names.push(nm); l.keys.push(keyOf(nm)); }
       if (sid && l.sids.indexOf(sid) === -1) l.sids.push(sid);
       const ms = measure(q);
@@ -287,9 +302,17 @@
       const l = lines.find(x => x.sids.indexOf(sid) !== -1);
       if (l) return l;
     }
+    // A board: the line of that size, and never a line of another size.
+    const lk = lumberKey(m.item);
+    if (lk) {
+      const l = lines.find(x => x.lks.indexOf(lk) !== -1);
+      if (l) return l;
+    }
+    const otherBoard = l => !!lk && l.lks.length > 0 && l.lks.indexOf(lk) === -1;
     if (!window.YDMatch || !YDMatch.likeness) return null;
     let best = null;
     lines.forEach(l => {
+      if (otherBoard(l)) return;
       let f = null;
       l.items.forEach(it => {
         const x = YDMatch.likeness(String(m.item || ''), it);
@@ -305,6 +328,7 @@
     // (supplymatch.js within). Not for a line naming several things -- one
     // of them on the estimate doesn't make the rest quoted.
     lines.forEach(l => {
+      if (otherBoard(l)) return;
       let f = null;
       l.items.forEach(it => {
         const x = YDMatch.within(it.name, String(m.item || ''));
