@@ -397,7 +397,9 @@
     if (!r || r.kind !== 'item' || !r.line || !(r.allIn > 0)) return '';
     const name = r.line.names[0] || r.line.allNames[0] || '';
     const same = r.line.allNames.some(n => keyOf(n) === keyOf(r.m.item));
-    const bits = [same || !name ? '' : 'estimate: ' + shortName(name), r.noCompare ? 'amounts not compared (other units)' : ''].filter(Boolean);
+    const brief = shortName(name).replace(/\s*\(.*$/, '');
+    const bits = [same || !name ? '' : 'estimate: ' + (brief.length > 40 ? brief.slice(0, 38) + '…' : brief || shortName(name)),
+      r.noCompare ? 'other units, amounts not compared' : ''].filter(Boolean);
     return bits.length ? '<div class="mat-onto muted">' + e(bits.join(' · ')) + '</div>' : '';
   }
   // Under a line's price: what it came to with its tax and fees; on a tax,
