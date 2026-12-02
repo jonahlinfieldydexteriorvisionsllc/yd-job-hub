@@ -1958,7 +1958,8 @@
      and the tax, card fee and fuel surcharge lines, shown on what they went on. */
   .change-tag.co { background:var(--st-info-soft); color:var(--st-info); }
   .change-tag.more { background:var(--st-due-soft); color:var(--st-due-ink); }
-  .row-feeline td { color:var(--muted); }
+  .change-tag.twice { background:var(--st-later-soft); color:var(--st-later); }
+  .row-feeline td, .row-twice td { color:var(--muted); }
   .row-feeline td.bold { font-weight:500; }
   .mat-onto, .mat-allin { font-size:12px; font-weight:400; margin-top:2px; }
   .mat-allin b { font-weight:600; white-space:nowrap; }

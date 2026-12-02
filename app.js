@@ -4260,7 +4260,7 @@ function renderMaterials() {
     materials.forEach((e, i) => {
       const r = qr ? qr.rows[i] : null;
       const cls = !r ? '' : r.kind === 'tax' || r.kind === 'fee' || r.kind === 'surcharge' ? 'row-feeline'
-        : qr.compared && (r.status === 'not' || r.status === 'over') ? 'row-unquoted' : '';
+        : qr.compared && (r.status === 'not' || r.status === 'over') ? 'row-unquoted' : qr.compared && r.status === 'twice' ? 'row-twice' : '';
       // Lines that came from a receipt carry its details: the supplier's item
       // number, the unit price, and a way back to the email.
       const mail = /^https:\/\/mail\.google\.com\//.test(String(e.link || '')) ? e.link : '';
