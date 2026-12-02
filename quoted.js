@@ -203,12 +203,14 @@
       if (!o || typeof o !== 'object' || !o.name) return;
       add(o.supplyId || '', o.name, readQty(o.quantity, ''));
     });
-    // What the matcher holds a bought line up to: the line's names and its
-    // Supplies items' names (what each is also called).
+    // What the matcher holds a bought line up to: each of the line's names on
+    // its own, and its Supplies items with what each is also called. One at a
+    // time, as a size in one ("Compacted Aggregate Base (6")", the depth)
+    // would rule out a bought line that another ("Road gravel") is.
     lines.forEach(l => {
-      const also = l.names.slice(1);
-      l.sids.forEach(id => { const it = items[id]; if (it) also.push(it.name || '', String(it.also || '')); });
-      l.item = { id: 'quoted:' + l.keys.join('|'), name: l.names[0] || also[0] || '', also: also.filter(Boolean).join('; ') };
+      l.items = l.names.map((nm, k) => ({ id: 'quoted:' + l.keys[k], name: nm, also: '' }))
+        .concat(l.sids.filter(id => items[id] && items[id].name)
+          .map(id => ({ id: 'quoted:supply:' + id, name: items[id].name, also: String(items[id].also || '') })));
       l.allNames = l.names.concat(l.sids.map(id => (items[id] && items[id].name) || '').filter(Boolean));
     });
     return lines;
@@ -260,9 +262,13 @@
     if (!window.YDMatch || !YDMatch.likeness) return null;
     let best = null;
     lines.forEach(l => {
-      const f = YDMatch.likeness(String(m.item || ''), l.item);
-      // The word for what it is with a third of the rest, or half of them.
-      if (!f || !(f.score >= 0.5 || (f.headC >= 0.7 && f.score >= 0.3))) return;
+      let f = null;
+      l.items.forEach(it => {
+        const x = YDMatch.likeness(String(m.item || ''), it);
+        // The word for what it is with a third of the rest, or half of them.
+        if (x && (x.score >= 0.5 || (x.headC >= 0.7 && x.score >= 0.3)) && (!f || x.rank > f.rank)) f = x;
+      });
+      if (!f) return;
       const cmp = l.qtys.some(q => compares(q, ms)) ? 1 : 0;
       if (!best || f.rank > best.rank + 1e-9 || (Math.abs(f.rank - best.rank) <= 1e-9 && cmp > best.cmp)) best = { l: l, rank: f.rank, cmp: cmp };
     });
