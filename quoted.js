@@ -316,8 +316,13 @@
       let f = null;
       l.items.forEach(it => {
         const x = YDMatch.likeness(String(m.item || ''), it);
-        // The word for what it is with a third of the rest, or half of them.
-        if (x && (x.score >= 0.5 || (x.headC >= 0.7 && x.score >= 0.3)) && (!f || x.rank > f.rank)) f = x;
+        // The word for what it is with a third of the rest; or half of them
+        // when its own word for what it is (past colours and pack words) is
+        // still the estimate's: "Holland pavers charcoal" is the pavers,
+        // "wall block adhesive" is not the wall block.
+        const ok = x && (x.headC >= 0.7 ? x.score >= 0.3
+          : x.score >= 0.5 && (!YDMatch.namesThing || YDMatch.namesThing(String(m.item || ''), it.name)));
+        if (ok && (!f || x.rank > f.rank)) f = x;
       });
       if (!f) return;
       const cmp = l.qtys.some(q => compares(q, ms)) ? 1 : 0;

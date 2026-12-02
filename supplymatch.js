@@ -491,6 +491,43 @@
   const ACCESSORY = ['pin', 'staple', 'stake', 'spike', 'connector', 'coupling', 'adapter', 'elbow', 'tee', 'cap', 'clip',
     'bracket', 'screw', 'nail', 'bolt', 'anchor', 'glue', 'adhesive', 'sealer', 'hinge', 'guard', 'plug', 'reducer', 'fitting'];
   const GENERIC = ['rental', 'fee', 'service', 'material', 'supply', 'screw', 'nail', 'bolt', 'item', 'product', 'part'];
+  // After the word for what a receipt line is, a store writes its colour,
+  // how it comes and what it's sold as ("tahoe pavers cascade color",
+  // "edger block tan", "dumpster rental"): none of these is the thing.
+  const TAIL = ['color', 'colour', 'blend', 'finish', 'mix', 'rental', 'rent', 'set', 'block', 'blanket', 'count', 'ct', 'pk',
+    'pack', 'pkg', 'case', 'black', 'brown', 'red', 'tan', 'gray', 'grey', 'white', 'blue', 'green', 'charcoal', 'buff',
+    'beige', 'cream', 'gold', 'silver', 'bronze', 'natural', 'earth', 'dark', 'clear'];
+  const SHADE = ['color', 'colour', 'blend', 'finish'];   // the word before is the colour's name
+  // The receipt line's own word for what it is: its last word, past those.
+  function thingWord(have, head) {
+    let k = have.length - 1;
+    while (k > 0 && have[k] !== head) {
+      const h = have[k];
+      if (SHADE.indexOf(h) !== -1) { k -= have[k - 1] === head ? 1 : 2; continue; }
+      if (TAIL.indexOf(h) !== -1 || FILLER.indexOf(h) !== -1 || /\d/.test(h)) { k--; continue; }
+      break;
+    }
+    return have[Math.max(k, 0)];
+  }
+  // Whether that word is one of an estimate line's (or its trade word, or
+  // two of them run together: "firepit").
+  const isNamed = (last, named) => named.indexOf(last) !== -1 || (SYN[last] || []).some(s => named.indexOf(s) !== -1) ||
+    (last.length >= 5 && named.join('').indexOf(last) !== -1);
+  // Its word for what it is, read off the whole line and off the part before
+  // a comma ("Fire Pit Kit, Grand": the model comes after it). Either does.
+  function thingNamed(own, named, head) {
+    const parts = [own];
+    const first = String(own || '').split(',')[0];
+    if (first !== own) parts.push(first);
+    return parts.some(p => { const h = words(specs(p).rest); return h.length > 0 && isNamed(thingWord(h, head), named); });
+  }
+  // Whether the thing a receipt line is, by its own word for it, is one the
+  // estimate line names. Most of a receipt's other words being there isn't
+  // enough: "wall block adhesive" is not the wall block. quoted.js.
+  function namesThing(text, name) {
+    const own = bare(String(text || '').split(/\s+(?:with|w\/)\s+/i)[0]);
+    return thingNamed(own, words(specs(bare(name)).rest).concat(words(specs(String(name || '')).rest)), null);
+  }
   function within(name, text) {
     const key = String(name || '');
     let w = wantKept.get(key);
@@ -520,6 +557,11 @@
     if (fit < 0) return null;
     const named = w.want.concat(words(specs(key).rest));
     if (have.some(h => ACCESSORY.indexOf(h) !== -1 && named.indexOf(h) === -1)) return null;
+    // The thing the receipt line is has to be one the estimate line names: a
+    // paver edge restraint, a gravel rake or a drain pipe adapter only uses
+    // the estimate's word. (A long word run together, "firepit", may be two
+    // of the estimate's.)
+    if (!thingNamed(own, named, w.head)) return null;
     return { rank: score + fit * 0.15, score: score };
   }
 
@@ -710,5 +752,5 @@
                      oneEach: u => ONE_EACH.indexOf(unitKey(u)) !== -1,
                      pack: pack, packFromName: packFromName, partByKind: partByKind, readsAsWork: readsAsWork,
                      plainSeed: plainSeed, isGrassSeed: isGrassSeed, famOf: famOf, biggestBag: biggestBag,
-                     usualSeed: usualSeed, namedIn: namedIn, likeness: likeness, saidIn: saidIn, within: within };
+                     usualSeed: usualSeed, namedIn: namedIn, likeness: likeness, saidIn: saidIn, within: within, namesThing: namesThing };
 })();
