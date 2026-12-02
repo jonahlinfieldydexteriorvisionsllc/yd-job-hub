@@ -492,9 +492,11 @@
     'bracket', 'screw', 'nail', 'bolt', 'anchor', 'glue', 'adhesive', 'sealer', 'hinge', 'guard', 'plug', 'reducer', 'fitting'];
   const GENERIC = ['rental', 'fee', 'service', 'material', 'supply', 'screw', 'nail', 'bolt', 'item', 'product', 'part'];
   // After the word for what a receipt line is, a store writes its colour,
-  // how it comes and what it's sold as ("tahoe pavers cascade color",
-  // "edger block tan", "dumpster rental"): none of these is the thing.
-  const TAIL = ['color', 'colour', 'blend', 'finish', 'mix', 'rental', 'rent', 'set', 'block', 'blanket', 'count', 'ct', 'pk',
+  // how it comes, what it's sold as and the standard it meets ("tahoe pavers
+  // cascade color", "edger block tan", "dumpster rental", "fire pit block
+  // only", "drain pipe ASTM D3034"): none of these is the thing.
+  const TAIL = ['only', 'astm', 'ansi', 'sch', 'schedule', 'nsf',
+    'color', 'colour', 'blend', 'finish', 'mix', 'rental', 'rent', 'set', 'block', 'blanket', 'count', 'ct', 'pk',
     'pack', 'pkg', 'case', 'black', 'brown', 'red', 'tan', 'gray', 'grey', 'white', 'blue', 'green', 'charcoal', 'buff',
     'beige', 'cream', 'gold', 'silver', 'bronze', 'natural', 'earth', 'dark', 'clear'];
   const SHADE = ['color', 'colour', 'blend', 'finish'];   // the word before is the colour's name
