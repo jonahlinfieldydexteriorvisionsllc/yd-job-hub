@@ -42,8 +42,10 @@
   // ---------------------------------------------------------- what a line is
 
   const TAX = /^\s*(sales\s+|use\s+)?tax(es)?\b/i;
-  // Before the surcharge test: "card surcharge 3%" is a card fee.
-  const CARD_FEE = /\b(credit|debit)?\s*card\b[^a-z]*(?:\w+\s+){0,2}(fee|surcharge|charge)s?\b|\bprocessing\s+fees?\b|\bconvenience\s+fees?\b/i;
+  // Before the surcharge test: "card surcharge 3%" is a card fee. "Card"
+  // only after credit/debit or right before the fee ("Card fee"), so a gift
+  // card or a card table is something bought.
+  const CARD_FEE = /\b(credit|debit)\s*card\b.*\b(fee|surcharge|charge)s?\b|\bcard\s+(processing\s+)?(fee|surcharge)s?\b|\bprocessing\s+fees?\b|\bconvenience\s+fees?\b/i;
   const SURCHARGE = /\bsur-?charges?\b/i;
   const CHARGE = /\b(delivery|deliveries|freight|shipping|handling|forklift|curbside|deposits?|drop[- ]off\s+fee|unload(ing)?\s+fee|crane|boom\s+truck)\b/i;
   function kindOf(m) {
@@ -57,8 +59,14 @@
   const FEELIKE = { tax: 1, fee: 1, surcharge: 1 };
 
   // The lines of one receipt (the part of it put on this job), or for lines
-  // typed in by hand, those of one day from one place.
-  const groupOf = m => m.splitId || m.receiptId || ('hand|' + (m.date || '') + '|' + String(m.location || '').toLowerCase().trim());
+  // typed in by hand, those of one day from one place. A typed line with no
+  // day and no place is a group of its own: nothing says it was bought with
+  // any other.
+  const groupOf = (m, i) => {
+    if (m.splitId || m.receiptId) return m.splitId || m.receiptId;
+    const where = String(m.location || '').toLowerCase().trim();
+    return m.date || where ? 'hand|' + (m.date || '') + '|' + where : 'alone|' + i;
+  };
 
   // `total` cents in parts as near the weights as whole cents allow, adding
   // up to it exactly (largest remainder). No weight to go by: equal parts.
@@ -100,7 +108,7 @@
       return { kind: kind, cents: ok ? toCents(m.price) : 0, tax: 0, fee: 0, sur: 0, onto: [], m: ok ? m : {} };
     });
     const groups = {};
-    rows.forEach((r, i) => { r.i = i; (groups[groupOf(r.m)] = groups[groupOf(r.m)] || []).push(r); });
+    rows.forEach((r, i) => { r.i = i; const k = groupOf(r.m, i); (groups[k] = groups[k] || []).push(r); });
     Object.keys(groups).forEach(k => {
       const g = groups[k];
       const base = g.filter(r => !FEELIKE[r.kind]);
@@ -162,7 +170,12 @@
     if (PER[k]) return { fam: PER[k][0], v: q.n * PER[k][1], what: '' };
     return { fam: 'n', v: q.n, what: k === 'each' || k === '' ? '' : k };
   }
-  const compares = (a, b) => !!a && !!b && a.fam === b.fam && (a.fam !== 'n' || !a.what || !b.what || a.what === b.what);
+  // Counts compare when they are counts of the same thing, or one is "each"
+  // and the other a unit that is one thing (a roll, a bag, a kit) -- never
+  // each against a pallet, a layer or a bundle, which hold many.
+  const MANY = ['pallet', 'layer', 'bundle', 'case', 'pack', 'box', 'cube', 'skid', 'carton', 'dozen', 'set', 'lot'];
+  const compares = (a, b) => !!a && !!b && a.fam === b.fam && (a.fam !== 'n' || a.what === b.what ||
+    (!a.what && MANY.indexOf(b.what) === -1) || (!b.what && MANY.indexOf(a.what) === -1));
   const UNIT_WORD = { ton: ['ton', 'tons'], yd: ['yd', 'yd'], ft: ['ft', 'ft'], sqft: ['sq ft', 'sq ft'], gal: ['gal', 'gal'], day: ['day', 'days'] };
   const round2 = v => Math.round(v * 100) / 100;
   function amountWords(v, ms) {
@@ -183,7 +196,7 @@
     const items = (cat && cat.items) || {};
     const keyOf = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     const find = (sid, name) => lines.find(l => (sid && l.sids.indexOf(sid) !== -1) || (name && l.keys.indexOf(keyOf(name)) !== -1));
-    const add = (sid, name, q) => {
+    const add = (sid, name, q, src) => {
       const nm = String(name || (sid && items[sid] && items[sid].name) || '').trim();
       if (!nm && !sid) return;
       let l = find(sid, nm);
@@ -191,17 +204,17 @@
       if (nm && l.keys.indexOf(keyOf(nm)) === -1) { l.names.push(nm); l.keys.push(keyOf(nm)); }
       if (sid && l.sids.indexOf(sid) === -1) l.sids.push(sid);
       const ms = measure(q);
-      if (ms && ms.v > 0) l.qtys.push(ms);
+      if (ms && ms.v > 0) { ms.src = src; l.qtys.push(ms); }
     };
     const est = job && job.estimate && Array.isArray(job.estimate.materials) ? job.estimate.materials : [];
     est.forEach(m => {
       if (!m || typeof m !== 'object') return;
       const q = num(m.qty), waste = num(m.wastePct) || 0;
-      add(m.supplyId || '', m.name, q > 0 ? { n: q * (1 + waste / 100), u: m.unit || '' } : null);
+      add(m.supplyId || '', m.name, q > 0 ? { n: q * (1 + waste / 100), u: m.unit || '' } : null, 'est');
     });
     (job && Array.isArray(job.orderItems) ? job.orderItems : []).forEach(o => {
       if (!o || typeof o !== 'object' || !o.name) return;
-      add(o.supplyId || '', o.name, readQty(o.quantity, ''));
+      add(o.supplyId || '', o.name, readQty(o.quantity, ''), 'order');
     });
     // What the matcher holds a bought line up to: each of the line's names on
     // its own, and its Supplies items with what each is also called. One at a
@@ -214,6 +227,19 @@
       l.allNames = l.names.concat(l.sids.map(id => (items[id] && items[id].name) || '').filter(Boolean));
     });
     return lines;
+  }
+
+  // How much of a line was quoted, in a unit a bought amount compares with:
+  // the estimate's entries for it added up (sand for the patio and sand for
+  // the wall), the order list's the same, and the larger of the two -- the
+  // order list is mostly the estimate again, or what was really ordered.
+  function capFor(l, ms) {
+    const fit = l.qtys.filter(q => compares(q, ms));
+    if (!fit.length) return null;
+    const unit = fit[0];
+    const same = fit.filter(q => q.fam === unit.fam && q.what === unit.what);
+    const sum = src => same.filter(q => q.src === src).reduce((t, q) => t + q.v, 0);
+    return { fam: unit.fam, what: unit.what, v: Math.max(sum('est'), sum('order')) };
   }
 
   // The change orders' words: the QuickBooks invoice's change-order lines and
@@ -312,25 +338,29 @@
         return;
       }
       r.status = 'quoted';
-      const cap = ms ? l.qtys.find(q => compares(q, ms)) : null;
-      if (!cap) return;
+      const cap = ms ? capFor(l, ms) : null;
+      if (!cap) { r.noCompare = true; return; }
       const u = used.get(l) || { v: 0, cap: cap, rows: [] };
-      if (u.cap.fam !== cap.fam) return;
+      if (u.cap.fam !== cap.fam || u.cap.what !== cap.what) { r.noCompare = true; return; }
       used.set(l, u);
-      const before = u.v;
-      u.v += ms.v; u.rows.push(r);
-      if (u.v <= cap.v * (1 + SCALE) + 1e-9) return;
-      const overV = Math.min(ms.v, u.v - Math.max(cap.v, before));
-      if (!(overV > 0)) return;
-      r.over = Math.round(r.allIn * overV / ms.v);
-      r.quoted = r.allIn - r.over;
-      r.overV = overV;
-      r.to = saidIn([r.m.item].concat(l.allNames), texts) ? 'change' : 'over';
-      r.status = r.to === 'change' ? 'change' : 'over';
+      u.v += ms.v; u.rows.push(r); r.ms = ms;
     });
+    // Past the scale, everything past the estimate's amount is over, and it
+    // is what was bought last: taken from the latest lines back.
     used.forEach((u, l) => {
-      const overV = Math.max(0, u.v - u.cap.v);
-      out.lines.push({ line: l, name: l.names[0] || '', bought: u.v, cap: u.cap.v, ms: u.cap, overV: u.v > u.cap.v * (1 + SCALE) + 1e-9 ? overV : 0, rows: u.rows });
+      const over = u.v > u.cap.v * (1 + SCALE) + 1e-9 ? u.v - u.cap.v : 0;
+      let left = over;
+      for (let k = u.rows.length - 1; k >= 0 && left > 1e-9; k--) {
+        const r = u.rows[k];
+        const overV = Math.min(r.ms.v, left);
+        left -= overV;
+        r.over = Math.round(r.allIn * overV / r.ms.v);
+        r.quoted = r.allIn - r.over;
+        r.overV = overV;
+        r.to = saidIn([r.m.item].concat(l.allNames), texts) ? 'change' : 'over';
+        r.status = r.to === 'change' ? 'change' : 'over';
+      }
+      out.lines.push({ line: l, name: l.names[0] || '', bought: u.v, cap: u.cap.v, ms: u.cap, overV: over, rows: u.rows });
     });
     mats.forEach(r => {
       T.quoted += r.quoted || 0;
@@ -351,9 +381,24 @@
     const r = res.rows[i];
     if (!r || r.kind !== 'item' || !r.status || r.status === 'quoted') return '';
     if (r.status === 'not') return '<span class="change-tag" title="Not on the estimate, the order list or the change order">not quoted</span>';
-    const part = r.quoted > 0;
-    if (r.status === 'change') return '<span class="change-tag co" title="Named on the change order, so it was billed">' + (part ? 'part on the change order' : 'change order') + '</span>';
-    return '<span class="change-tag more" title="More of it was bought than the estimate has">' + (part ? 'part more than quoted' : 'more than quoted') + '</span>';
+    // Part of it quoted: how much of it wasn't, with its tax and fees.
+    const part = r.quoted > 0 ? moneyC(r.over) + ' ' : '';
+    if (r.status === 'change') return '<span class="change-tag co" title="Named on the change order">' + (part ? part + 'on the change order' : 'change order') + '</span>';
+    return '<span class="change-tag more" title="More of it was bought than the estimate has">' + part + 'more than quoted</span>';
+  }
+  // Under a bought line's name: the estimate line it was matched to, when it
+  // is written another way, so a wrong match can be seen ("estimate:
+  // Leveling / Bedding Sand"); and when the two are in units that can't be
+  // compared (pavers by the layer, quoted by the square foot), that the
+  // amounts weren't.
+  const keyOf = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  function matchHtml(res, i) {
+    const r = res && res.compared ? res.rows[i] : null;
+    if (!r || r.kind !== 'item' || !r.line || !(r.allIn > 0)) return '';
+    const name = r.line.names[0] || r.line.allNames[0] || '';
+    const same = r.line.allNames.some(n => keyOf(n) === keyOf(r.m.item));
+    const bits = [same || !name ? '' : 'estimate: ' + shortName(name), r.noCompare ? 'amounts not compared (other units)' : ''].filter(Boolean);
+    return bits.length ? '<div class="mat-onto muted">' + e(bits.join(' · ')) + '</div>' : '';
   }
   // Under a line's price: what it came to with its tax and fees; on a tax,
   // fee or surcharge line, what it went on.
@@ -369,10 +414,9 @@
       return '<div class="mat-onto muted" title="' + e(all) + '">→ on ' + e(shown) + '</div>';
     }
     if (r.allIn !== r.cents && (r.sur || r.fee || r.tax)) {
-      const what = [r.sur ? 'fuel surcharge' : '', r.fee ? 'card fee' : '', r.tax ? 'tax' : ''].filter(Boolean);
-      const words = what.length > 1 ? what.slice(0, -1).join(', ') + ' & ' + what[what.length - 1] : what[0];
+      // Its share of each, in words a phone shows (no hover there).
       const parts = [r.sur ? moneyC(r.sur) + ' fuel surcharge' : '', r.fee ? moneyC(r.fee) + ' card fee' : '', r.tax ? moneyC(r.tax) + ' tax' : ''].filter(Boolean);
-      return '<div class="mat-allin muted" title="' + e(moneyC(r.cents) + ' + ' + parts.join(' + ') + ': its share of the receipt’s ' + words) + '">all-in ' + e(moneyC(r.allIn)) + '</div>';
+      return '<div class="mat-allin muted"><b>all-in ' + e(moneyC(r.allIn)) + '</b> <span class="mat-parts">incl. ' + e(parts.join(', ')) + '</span></div>';
     }
     return '';
   }
@@ -411,22 +455,24 @@
       const went = L.rows.filter(r => r.to === 'over' && r.over);
       const over = went.reduce((s, r) => s + r.over, 0);
       if (!over) return;
-      items.push({ cents: over, html: '<span title="On the estimate: ' + e(L.name) + '"><b>' + e(boughtNames(went)) + '</b> — ' + moneyC(over) +
-        ' <span class="muted">· more than quoted: estimate ' + e(amountWords(L.cap, L.ms)) + ', bought ' + e(amountWords(L.bought, L.ms)) + '</span></span>' });
+      items.push({ cents: over, html: '<b>' + e(boughtNames(went)) + '</b> — extra ' + moneyC(over) +
+        ' <span class="muted">· estimate ' + e(amountWords(L.cap, L.ms)) + ', bought ' + e(amountWords(L.bought, L.ms)) +
+        (keyOf(L.name) && !went.some(r => keyOf(r.m.item) === keyOf(L.name)) ? ' (on the estimate as ' + e(shortName(L.name)) + ')' : '') + '</span>' });
     });
     if (items.length) h += '<ul class="mat-unq-list">' + items.sort((a, b) => b.cents - a.cents).map(x => '<li>' + x.html + '</li>').join('') + '</ul>';
     if (T.change) {
       const went = mats.filter(r => r.to === 'change' && r.over);
-      h += '<div class="mat-unq-co">On the change order (billed): ' + moneyC(T.change) + ' <span class="muted">— ' + e(boughtNames(went)) +
+      h += '<div class="mat-unq-co">On the change order: ' + moneyC(T.change) + ' <span class="muted">— ' + e(boughtNames(went)) +
         (went.some(r => r.quoted > 0) ? ' (what went past the estimate)' : '') + '</span></div>';
     }
     h += '<div class="mat-unq-foot muted">' + (T.charges ? 'Delivery, handling and deposits: ' + moneyC(T.charges) + ', not counted as materials. ' : '') +
-      'Card fees, fuel surcharges and sales tax are added to the lines they were charged on.</div>';
+      'Card fees, fuel surcharges and sales tax are added to the lines they were charged on. ' +
+      'Up to ' + Math.round(SCALE * 100) + '% over the estimate’s amount counts as the yard’s scale.</div>';
     return h + '</div>';
   }
   // The total not quoted, for the Total Materials tile.
   const notQuotedCents = res => res && res.compared ? res.totals.not + res.totals.over : 0;
 
-  window.YDQuoted = { read: read, spread: spread, kindOf: kindOf, tagHtml: tagHtml, noteHtml: noteHtml, boxHtml: boxHtml,
+  window.YDQuoted = { read: read, spread: spread, kindOf: kindOf, tagHtml: tagHtml, matchHtml: matchHtml, noteHtml: noteHtml, boxHtml: boxHtml,
                       notQuotedCents: notQuotedCents, readQty: readQty, measure: measure, spreadCents: spreadCents };
 })();

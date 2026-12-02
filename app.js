@@ -4267,7 +4267,7 @@ function renderMaterials() {
       h += '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td>' + fmtDateMD(e.date) + '</td>' +
         '<td class="bold">' + esc(e.item) + (qr ? YDQuoted.tagHtml(qr, i) : '') +
           (e.itemNo ? ' <span class="muted mat-itemno">#' + esc(e.itemNo) + '</span>' : '') +
-          (qr && cls === 'row-feeline' ? YDQuoted.noteHtml(qr, i) : '') + '</td>' +
+          (qr && cls === 'row-feeline' ? YDQuoted.noteHtml(qr, i) : qr && YDQuoted.matchHtml ? YDQuoted.matchHtml(qr, i) : '') + '</td>' +
         '<td>' + (e.qty ? esc(qtyUnitText(e.qty, e.unit)) : '—') +
           (e.unitPrice ? ' <span class="muted">@ ' + fmtMoney(e.unitPrice) + '</span>' : perDayHtml(e)) + '</td>' +
         '<td>' + esc(e.location || '—') +
@@ -4655,7 +4655,7 @@ function updateSummary() {
 
   document.getElementById('summaryGrid').innerHTML = [
     { label: 'Total Labor', value: fmtHrsMin(totalHrs), sub: laborWorkerCount() + ' worker' + (laborWorkerCount() !== 1 ? 's' : ''), cls: '' },
-    { label: 'Total Materials', value: fmtMoney(totalMat), sub: coTotal > 0 ? fmtMoney(coTotal) + ' not quoted' : materials.length + ' purchases', cls: '' },
+    { label: 'Total Materials', value: fmtMoney(totalMat), sub: coTotal > 0 ? fmtMoney(coTotal) + ' not quoted (tax in)' : materials.length + ' purchases', cls: '' },
     { label: 'Add-ons Billed', value: fmtMoney(totalAddCost), sub: addOnLines + ' line' + (addOnLines !== 1 ? 's' : ''), cls: '' },
     { label: 'Job Price', value: jobPrice > 0 ? fmtMoney(jobPrice) : '—', sub: est ? 'Est #' + est : 'No estimate #', cls: 'accent-top' },
   ].map(c => '<div class="summary-card ' + c.cls + '"><div class="summary-label">' + c.label + '</div><div class="summary-value">' + c.value + '</div><div class="summary-sub">' + c.sub + '</div></div>').join('');
