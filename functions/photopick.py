@@ -19,6 +19,16 @@ Now, in plain code (social.job_picks runs it):
     Before and During ones, each only while it really is another view. So a
     job with three views gets three photos, not four with one repeated.
 
+Jonah, 2 Dec 2026: "have a check for instagram or any other media posts to
+ensure we dont post a ton of pics from the exact same angle." same_spot() and
+fresh() are that check, for every post and the Google profile's photos alike
+(social.py): within one post, against what a place already showed, and
+against the photos already on the profile. Two photos are from the same spot
+when they are the same photo, or two of one job, of one stage, that read
+alike. A Before and an After from one spot are the point of a before-and-
+after, so a stage never repeats another; and two different jobs never do:
+colours alone can't tell two yards apart.
+
 What code can't see is a hand in a corner, a child, a house number, or which
 shot really looks best (one post went up with an arm in the corner). So for_look() sends the best few from that order, with several
 stages among them, to Claude once per job (about 2 cents at LOOK_PX), which
@@ -121,6 +131,39 @@ def apart(a, b):
     if s is None or t is None:
         return 1.0
     return min(1.0, abs(s - t) / TIME_APART_S)
+
+
+def same_spot(a, b):
+    """True when two photos show the same thing from about the same spot: the
+    very same photo, or two of one job and one stage that read alike (or,
+    with no thumbnail, were taken within about a minute of each other).
+    Each needs id; job, stage, at and sig when known. An unknown job or
+    stage is never a match, so a photo is used rather than lost."""
+    if a.get("id") and a.get("id") == b.get("id"):
+        return True
+    if not (a.get("job") and a.get("job") == b.get("job")):
+        return False
+    if not (a.get("stage") and a.get("stage") == b.get("stage")):
+        return False
+    return apart(a, b) < ALIKE
+
+
+def fresh(rows, shown=()):
+    """`rows` in order, less each one from the same spot as one kept before
+    it or as one in `shown` (what is up already). Returns (kept, gone):
+    gone is [(row, the photo it repeats, "post" | "shown")]."""
+    kept, gone = [], []
+    for p in rows:
+        like = next((q for q in kept if same_spot(p, q)), None)
+        if like is not None:
+            gone.append((p, like, "post"))
+            continue
+        like = next((q for q in shown if same_spot(p, q)), None)
+        if like is not None:
+            gone.append((p, like, "shown"))
+            continue
+        kept.append(p)
+    return kept, gone
 
 
 def thin(rows):

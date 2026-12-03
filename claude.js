@@ -25,7 +25,7 @@
   const LONG_MS = 300000;
   const LONG_PATHS = ['/estimate/draft', '/estimate/source', '/supplies/read-sheet', '/cards/now',
     '/receipts/photo', '/receipts/now', '/receipts/read-again', '/receipts/notes-now', '/care/draft', '/posts/draft', '/followup/draft', '/subs/scan',
-    '/qb/estimate', '/qb/estimate-invoice', '/qb/invoice', '/social/plan-now', '/social/post-now', '/social/google/check', '/social/rewrite',
+    '/qb/estimate', '/qb/estimate-invoice', '/qb/invoice', '/social/plan-now', '/social/same-spot', '/social/post-now', '/social/google/check', '/social/rewrite',
     '/joblog/now', '/joblog/update', '/inbox/draft', '/estimate/crew', '/followup/thanks', '/qb/invoices-now', '/qb/estimates-now',
     '/qb/invoice-remind', '/qb/invoice-take', '/qb/payments-now', '/qb/change-order', '/docs/email',
     '/digest/seo-report', '/digest/seo-trends', '/qb/snow-yes', '/geo/map-draft', '/reviews/check', '/reviews/reply', '/notes/sort'];

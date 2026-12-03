@@ -1475,6 +1475,8 @@ def _social(request, path, headers):
             result = social.ig_story(body.get("url"))
         elif path == "/social/plan-now":
             result = social.plan(_claude())
+        elif path == "/social/same-spot":
+            result = social.same_spot_look()
         elif path == "/social/rewrite":
             note = body.get("note")
             result = social.rewrite(_claude(), re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("id") or "")),

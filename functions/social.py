@@ -42,7 +42,9 @@ written once per job -- when it is marked Complete, or here the first time
 it is picked. A job's photos are picked by plain code and looked at once by
 Claude (photopick.py, kept in socialPicks/{jobId}), because code can't see a
 hand in a corner. Everything else is plain code: which slot, which job, the
-checks, the posting.
+checks, the posting. No post, and no week's photos for the Google profile,
+shows two photos from one spot or a spot its place showed lately (Jonah,
+2 Dec 2026; "the same spot twice" below).
 
 plan() runs after the morning and evening summaries (main.py /digest/run)
 and on "Plan them now": it fills the next HORIZON_DAYS days. publish_due()
@@ -83,6 +85,7 @@ notConnected (the place is not hooked up -- nothing to push about);
 missed (its time passed by more than LATE); skipped (his).
 """
 
+import base64
 import concurrent.futures
 import datetime
 import email.utils
@@ -141,6 +144,8 @@ IDEAS_PER_MONTH = 10
 PHOTOS = {"facebook": 4, "instagram": 4, "google": 1, "nextdoor": 4}
 LOOKS_PER_RUN = 6                         # jobs' photos Claude looks at in one plan() at most
 GALLERY_A_WEEK = 5                        # After photos added to the Google profile each week
+GALLERY_LOOKS = 60                        # ... compared with the profile's photos a week at most
+GALLERY_READ = 8                          # ... their thumbnails read this many at a time
 LIMITS = {"facebook": 5000, "instagram": 2200, "google": 1500, "nextdoor": 3400}
 
 SETTINGS = ("settings", "social")
@@ -463,6 +468,233 @@ def _post_photos(got, place):
     return [{k: p[k] for k in ("id", "url", "thumb", "stage")} for p in got["photos"][:PHOTOS[place]]]
 
 
+# ---------------------------------------------------------------- the same spot twice
+#
+# Jonah, 2 Dec 2026: "have a check for instagram or any other media posts to
+# ensure we dont post a ton of pics from the exact same angle." The posts
+# already picked a job's photos one per spot (photopick.py), but nothing
+# looked past the one post: a seasonal post showed a job's newest photo again
+# and again, and the Google profile took five photos a week from one job,
+# five of a boulder edging taken in 17 seconds one week. photopick.fresh is
+# the check (what counts as one spot is said there); it runs on
+#   - every post, when it is planned and again as it goes up: no two photos
+#     on it from one spot, and none from a spot its place showed in the last
+#     FEED_DAYS. A seasonal post takes another view of its job instead, or
+#     goes without a photo where the place allows one;
+#   - the photos added to the Google profile each week (_gallery_picks):
+#     never two from one spot, nor one from a spot already on the profile.
+# Photos he put on a post himself (photosByHand) go up as he set them.
+# Each photo's grid of colours is kept in photoSigs/{photoId} (server only),
+# so a thumbnail is read once, not at every check.
+
+FEED_DAYS = 90
+SIGS = "photoSigs"
+SIG_AGAIN = datetime.timedelta(days=1)     # a thumbnail that couldn't be read is tried again after this
+SHOWN = ("posted", "posting", "ready", "queued", "held")    # up, or planned to go up
+UP = ("posted", "posting", "ready")
+SWAP_MOST = 12                             # other views of a job a seasonal post looks through
+
+
+def _sig_row(pid, rec):
+    raw = None
+    try:
+        raw = base64.b64decode(rec["sig"]) if rec.get("sig") else None
+    except (TypeError, ValueError):
+        raw = None
+    return {"id": pid, "job": str(rec.get("job") or ""), "stage": str(rec.get("stage") or ""),
+            "at": str(rec.get("at") or ""), "sig": raw}
+
+
+def _sig_of(db, p, now):
+    """One photo as photopick compares it, from photoSigs or read now. Never
+    raises: a photo that can't be read is compared by when it was taken."""
+    pid = str(p.get("id") or "")
+    plain = {"id": pid, "job": str(p.get("job") or ""), "stage": str(p.get("stage") or ""),
+             "at": str(p.get("at") or ""), "sig": None}
+    try:
+        ref = db.collection(SIGS).document(pid)
+        snap = ref.get()
+        kept = (snap.to_dict() or {}) if snap.exists else {}
+        tried = _parse(kept.get("failedAt"))
+        if kept and (kept.get("sig") or (tried and now - tried < SIG_AGAIN)):
+            return _sig_row(pid, kept)
+        s = db.collection("jobPhotos").document(pid).get()
+        d = (s.to_dict() or {}) if s.exists else {}
+        thumb = str(d.get("thumbUrl") or d.get("url") or p.get("thumb") or p.get("url") or "")
+        raw = _fetch(thumb) if thumb.startswith("https://") else None
+        sig = photopick.signature(raw) if raw else None
+        rec = {"sig": base64.b64encode(sig).decode("ascii") if sig else None,
+               "job": str(d.get("jobId") or p.get("job") or ""), "stage": str(d.get("stage") or p.get("stage") or ""),
+               "at": str(d.get("at") or p.get("at") or ""), "readAt": now.isoformat(),
+               "failedAt": None if sig else now.isoformat()}
+        ref.set(rec)
+        return _sig_row(pid, rec)
+    except Exception as e:              # noqa: BLE001 -- a check never stops a post
+        print("social: photo not compared:", pid, e)
+        return plain
+
+
+def _sig_rows(db, photos, cache, now):
+    """`photos` (a post's: id, thumb, stage; job when known) as photopick
+    compares them, in order. `cache` ({photoId: row}) holds each photo once
+    a run. What the caller knows of a photo's job and stage wins. A Yard
+    Talk photo (yt-) belongs to no job, so it can only repeat itself: it is
+    never read."""
+    need = {}
+    for p in photos:
+        pid = str(p.get("id") or "")
+        if pid and pid not in cache and pid not in need:
+            need[pid] = p
+    for p in need.values():
+        if p["id"].startswith("yt-"):
+            cache[p["id"]] = {"id": p["id"], "job": "", "stage": str(p.get("stage") or ""), "at": "", "sig": None}
+    todo = [p for pid, p in need.items() if pid not in cache]
+    for row in _side_by_side(lambda x: _sig_of(db, x, now), todo):
+        cache[row["id"]] = row
+    out = []
+    for p in photos:
+        pid = str(p.get("id") or "")
+        if not pid:
+            continue
+        row = dict(cache[pid])
+        for k in ("job", "stage"):
+            if p.get(k):
+                row[k] = str(p[k])
+        out.append(row)
+    return out
+
+
+def _post_time(d):
+    """When a post went up (or goes up)."""
+    return (d.get("status") == "posted" and _parse(d.get("postedAt"))) or _parse(d.get("at"))
+
+
+def _shown(posts, place, before, pid=None, up_only=False):
+    """The photos `place` shows before `before`: those of its posts up, or
+    planned (unless up_only), in the FEED_DAYS before it. A job's post says
+    whose photos they are."""
+    since = before - datetime.timedelta(days=FEED_DAYS)
+    out = []
+    for qid, d in posts.items():
+        if qid == pid or d.get("place") != place or d.get("takenDownAt") or \
+                d.get("status") not in (UP if up_only else SHOWN):
+            continue
+        t = _post_time(d)
+        if t is None or t < since or t > before:
+            continue
+        job = d.get("jobId") if d.get("kind") == "job" else None
+        for p in d.get("photos") or []:
+            if isinstance(p, dict) and p.get("id"):
+                out.append(dict(p, job=job) if job else dict(p))
+    return out
+
+
+def _left(gone):
+    """photopick.fresh's `gone` as kept on a post (viewLeftOut): [{id, like
+    (the photo it repeats), why: post | shown}]."""
+    return [{"id": row["id"], "like": like["id"], "why": why} for row, like, why in gone]
+
+
+def _more_left(was, left):
+    """viewLeftOut so far plus `left`, each photo once."""
+    out = [x for x in was or [] if isinstance(x, dict) and x.get("id")]
+    have = {x["id"] for x in out}
+    return out + [x for x in left if x["id"] not in have]
+
+
+def _view_note(place, left, swapped=None, job=True):
+    """What the check did to a post, in his words ('' for nothing). `left`:
+    viewLeftOut records. `swapped`: a seasonal post's photo was a spot shown
+    lately -- True: another view of its job went on instead; False: there
+    was none (`job` False: the photo belongs to no job)."""
+    here = sum(1 for x in left if x.get("why") == "post")
+    seen = len(left) - here
+    plural = lambda n: "" if n == 1 else "s"       # noqa: E731
+    where = "a spot already on another %s post in the last 3 months" % NAMES.get(place, "")
+    out = ""
+    if here and seen:
+        out = "Left out %d photo%s taken from the same spot as another on this post, and %d from %s." % (
+            here, plural(here), seen, where)
+    elif here:
+        out = "Left out %d photo%s taken from the same spot as another on this post." % (here, plural(here))
+    elif seen:
+        out = "Left out %d photo%s from %s." % (seen, plural(seen), where)
+    if swapped is not None:
+        out = (out + " " if out else "") + "Its photo's spot is already on another %s post in the last 3 months, " %             NAMES.get(place, "") + ("so it shows another view of the same job." if swapped else
+                                    "and there's no other view of that job to use instead." if job else
+                                    "and there's no other photo to use instead.")
+    return out
+
+
+def _view_fields(place, left):
+    return {"viewNote": _view_note(place, left) or None, "viewLeftOut": left or None}
+
+
+def _check_photos(db, cache, pid, d, posts, now, before=None, up_only=False):
+    """(photos, gone) for post `d`: its photos (its own dicts, in order) less
+    any from the same spot as one before it on the post, or as one its
+    place shows before it (_shown)."""
+    photos = [p for p in d.get("photos") or [] if isinstance(p, dict) and p.get("id")]
+    if not photos:
+        return list(d.get("photos") or []), []
+    job = d.get("jobId") if d.get("kind") == "job" else None
+    before = before or _post_time(d) or now
+    rows = _sig_rows(db, [dict(p, job=job) if job else p for p in photos], cache, now)
+    for i, r in enumerate(rows):
+        r["_i"] = i
+    shown = _sig_rows(db, _shown(posts, d.get("place"), before, pid, up_only), cache, now)
+    kept, gone = photopick.fresh(rows, shown)
+    return [photos[r["_i"]] for r in kept], gone
+
+
+def _other_views(db, job, photos_by_job, skip):
+    """A job's other After photos for a seasonal post, as post photos: the
+    ones Claude looked at and picked first, then the rest, newest first."""
+    rows = [p for p in photos_by_job.get(job) or [] if p["id"] not in skip]
+    try:
+        snap = db.collection("socialPicks").document(job).get()
+        kept = (snap.to_dict() or {}) if snap.exists else {}
+    except Exception as e:              # noqa: BLE001
+        print("social: picks not read:", job, e)
+        kept = {}
+    first = (kept.get("photos") or []) if kept.get("looked") else []
+    rows.sort(key=lambda p: (first.index(p["id"]) if p["id"] in first else len(first)))
+    return [{"id": p["id"], "url": p["url"], "thumb": p["thumb"], "stage": "after"} for p in rows[:SWAP_MOST]]
+
+
+def _idea_photo(db, cache, place, photo, posts, at, now, photos_by_job, pid=None):
+    """(photo, note) for a seasonal post in `place` at `at`: its own photo,
+    or when the place showed that spot in the last FEED_DAYS another view of
+    the same job, or None (note says so)."""
+    if not (isinstance(photo, dict) and photo.get("id")):
+        return None, ""
+    shown = _sig_rows(db, _shown(posts, place, at, pid), cache, now)
+    first = _sig_rows(db, [dict(photo, stage=photo.get("stage") or "after")], cache, now)[0]
+    if photopick.fresh([first], shown)[0]:
+        return photo, ""
+    job = first.get("job") or ""
+    if not job:
+        return None, _view_note(place, [], False, job=False)
+    for alt in _other_views(db, job, photos_by_job, {photo["id"]}):
+        row = _sig_rows(db, [dict(alt, job=job)], cache, now)[0]
+        if photopick.fresh([row], shown)[0]:
+            return dict(alt, job=job), _view_note(place, [], True)
+    return None, _view_note(place, [], False)
+
+
+def _job_post_photos(db, cache, got, place, jid, posts, at, now, pid=None):
+    """(photos, left) for a job's post in `place` at `at`: the job's picks
+    less any from a spot already on the post or shown there lately (_shown),
+    as many as the place takes; `left` = viewLeftOut records."""
+    d = {"kind": "job", "jobId": jid, "place": place, "at": at.isoformat(),
+         "photos": [{k: p[k] for k in ("id", "url", "thumb", "stage")} for p in got["photos"]]}
+    photos, gone = _check_photos(db, cache, pid, d, posts, now, before=at)
+    # A pick past what the place takes was never going up, so it isn't said
+    # to be left off (the next pick fills a place one left).
+    room = PHOTOS[place]
+    return photos[:room], _left([g for g in gone if g[0]["_i"] < room])
+
+
 def _jobs(db, photos):
     """[(jobId, job, finished day)] -- finished, postable, with After photos."""
     out = []
@@ -639,7 +871,7 @@ def _write_ideas(client, db, month, jobs, photos):
         work = ", ".join(str((w or {}).get("title") or "")[:60] for w in (est.get("work") or [])[:4] if w) or \
             ", ".join(str(s) for s in (j.get("serviceTypes") or [])[:4])
         listed.append({"n": len(listed) + 1, "work": MONEY.sub("", work)[:200], "town": _town(j),
-                       "photo": photos[jid][0]})
+                       "photo": photos[jid][0], "jid": jid})
     first = datetime.date(int(month[:4]), int(month[5:7]), 1)
     ask = {"month": first.strftime("%B %Y"), "posts": IDEAS_PER_MONTH,
            "photos": [{"n": x["n"], "work": x["work"], "town": x["town"]} for x in listed]}
@@ -663,8 +895,8 @@ def _write_ideas(client, db, month, jobs, photos):
             continue
         pick = next((p for p in listed if p["n"] == x.get("photo")), None)
         idea = {"id": "%s-%d" % (month, i + 1), "topic": str(x.get("topic") or "")[:80],
-                "photo": {"id": pick["photo"]["id"], "url": pick["photo"]["url"], "thumb": pick["photo"]["thumb"]}
-                if pick else None}
+                "photo": {"id": pick["photo"]["id"], "url": pick["photo"]["url"], "thumb": pick["photo"]["thumb"],
+                          "stage": "after", "job": pick["jid"]} if pick else None}
         for place in WRITTEN:
             idea[place] = _clean(place, x.get(place))[:LIMITS[place]]
         if all(idea[p] for p in WRITTEN):
@@ -819,6 +1051,7 @@ def plan(client, db=None, now=None, writes=WRITES_PER_RUN, budget_s=PLAN_BUDGET_
     words_cache = {}
     ideas_by_month = {}
     pick_cache = {}
+    sig_cache = {}
     planned, wrote, waiting, looks = [], 0, 0, LOOKS_PER_RUN
     stamp = _stamp()
 
@@ -920,20 +1153,29 @@ def plan(client, db=None, now=None, writes=WRITES_PER_RUN, budget_s=PLAN_BUDGET_
             got = picks_of(jid)
             if not got["photos"] and not got["held"]:
                 continue
+            shots, left = _job_post_photos(db, sig_cache, got, place, jid, existing, at, now)
+            if got["photos"] and not shots:
+                continue                # every view of it shown here lately (by seasonal posts)
             rec = {"kind": "job", "jobId": jid, "jobName": str(j.get("customerName") or "")[:80],
                    "jobNum": str(j.get("estimateNumber") or "")[:20] or None, "town": _town(j),
-                   "finished": day, "words": words, "photos": _post_photos(got, place), "photosLooked": got["looked"],
-                   "photosLeftOut": got["left"], "why": "; ".join(x for x in (problems(words, j), got["held"]) if x)}
+                   "finished": day, "words": words, "photos": shots, "photosLooked": got["looked"],
+                   "photosLeftOut": got["left"], **_view_fields(place, left),
+                   "why": "; ".join(x for x in (problems(words, j), got["held"]) if x)}
             used_jobs[place].add(jid)
             break
         if rec is None and not later:
             for idea in ideas_of(at.strftime("%Y-%m")):
                 words = _words_for(place, idea)
-                # Instagram is photos: a post with none can't go there.
-                if idea.get("id") in used_ideas[place] or not words or (place == "instagram" and not idea.get("photo")):
+                if idea.get("id") in used_ideas[place] or not words:
+                    continue
+                shot, note = _idea_photo(db, sig_cache, place, idea.get("photo"), existing, at, now, photos)
+                # Its spot is on a post here lately and its job has no other
+                # view: the next seasonal post, rather than one without a
+                # photo. Instagram is photos: a post with none can't go there.
+                if (idea.get("photo") or place == "instagram") and not shot:
                     continue
                 rec = {"kind": "idea", "ideaId": idea["id"], "topic": idea.get("topic") or "", "words": words,
-                       "photos": [idea["photo"]] if idea.get("photo") else [], "why": problems(words)}
+                       "photos": [shot] if shot else [], "viewNote": note or None, "why": problems(words)}
                 used_ideas[place].add(idea["id"])
                 break
         if rec is None:
@@ -958,17 +1200,24 @@ def plan(client, db=None, now=None, writes=WRITES_PER_RUN, budget_s=PLAN_BUDGET_
             continue
         existing[pid] = doc
         planned.append(pid)
-    mended = _mend_photos(db, existing, planned, picks_of, out_of_time, now)
+    mended = _mend_photos(db, existing, planned, picks_of, out_of_time, now,
+                          lambda got, place, jid, at, pid: _job_post_photos(db, sig_cache, got, place, jid, existing,
+                                                                              at, now, pid))
+    rechecked = _recheck_photos(db, existing, now, sig_cache, photos, out_of_time)
     _set(db, {"plannedAt": now.isoformat(), "planWaiting": waiting})
-    print("social: planned", len(planned), "wrote", wrote, "waiting", waiting, "photos mended", mended)
-    return {"planned": len(planned), "wrote": wrote, "waiting": waiting, "ids": planned, "mended": mended}
+    print("social: planned", len(planned), "wrote", wrote, "waiting", waiting, "photos mended", mended,
+          "same-spot rechecked", rechecked)
+    return {"planned": len(planned), "wrote": wrote, "waiting": waiting, "ids": planned, "mended": mended,
+            "rechecked": rechecked}
 
 
-def _mend_photos(db, existing, planned, picks_of, out_of_time, now):
+def _mend_photos(db, existing, planned, picks_of, out_of_time, now, check=None):
     """A job's post not up yet whose photos Claude hasn't looked at: planned
     before this way of picking (Jonah, 6 Nov 2026: four shots of one spot), or
     when Claude couldn't be asked. It takes the job's picks, unless he changed
-    the post (`edited`) or gave it his OK (`okAt`): those stand."""
+    the post (`edited`) or gave it his OK (`okAt`): those stand. `check`
+    (got, place, jobId, at, pid) -> (photos, note) holds the picks to the
+    same-spot check (_job_post_photos): -> (photos, viewLeftOut records)."""
     mended = 0
     wanted = ("queued", "held", "notConnected", "ready")
 
@@ -986,7 +1235,11 @@ def _mend_photos(db, existing, planned, picks_of, out_of_time, now):
         got = picks_of(d["jobId"])
         if not got["photos"] and not got["held"]:
             continue
-        photos = _post_photos(got, d["place"])
+        photos, left = _post_photos(got, d["place"]), []
+        if check is not None:
+            photos, left = check(got, d["place"], d["jobId"], _parse(d.get("at")) or now, pid)
+            if got["photos"] and not photos:
+                photos, left = _post_photos(got, d["place"]), []    # the post stands; nothing better to put on it
         # Picking can take a while, and this post may have gone up or been
         # changed meanwhile: only as it stands now does it take the picks.
         ref = db.collection("socialPosts").document(pid)
@@ -997,13 +1250,101 @@ def _mend_photos(db, existing, planned, picks_of, out_of_time, now):
         if "photosLooked" in now_d and bool(now_d["photosLooked"]) == got["looked"] and \
                 [p.get("id") for p in now_d.get("photos") or []] == [p["id"] for p in photos]:
             continue
-        patch = {"photos": photos, "photosLooked": got["looked"], "photosLeftOut": got["left"], "updatedAt": _stamp()}
+        patch = dict(_view_fields(d["place"], left), photos=photos, photosLooked=got["looked"],
+                     photosLeftOut=got["left"], updatedAt=_stamp())
         if got["held"] and now_d.get("status") in ("queued", "notConnected"):
             patch.update(status="held", heldWhy=got["held"])
         ref.set(patch, merge=True)
         d.update(patch)
         mended += 1
     return mended
+
+
+def _hands_off(d):
+    """A post he changed (`edited`: words or photos; photosByHand), or gave
+    his OK as it stood (`okAt`): it goes up as he saw it, as _mend_photos
+    leaves it. Photos he picked before photosByHand existed only say edited."""
+    return bool(d.get("photosByHand") or d.get("edited") or d.get("okAt"))
+
+
+def _recheck_photos(db, existing, now, sig_cache, photos_by_job, out_of_time):
+    """Every post not up yet, place by place in the order they go up, held
+    to the same-spot check against what goes up before it: planned before
+    the check, or since another post took a spot first. Not one he changed
+    or OK'd (_hands_off). A job's post the check would leave with no photo
+    stands as it is. A seasonal post whose photo goes takes another view of
+    its job; with none, one in line is taken off (the next plan fills the
+    slot with another post) and one held for his OK stays, saying why.
+    Returns how many changed."""
+    live = ("queued", "held", "notConnected")
+    todo = sorted(((pid, d) for pid, d in existing.items()
+                   if d.get("place") in PLACES and d.get("status") in live and d.get("photos") and
+                   not _hands_off(d) and (_parse(d.get("at")) or now) > now),
+                  key=lambda x: (_parse(x[1].get("at")) or now, x[0]))
+    changed = 0
+    for pid, d in todo:
+        if out_of_time():
+            break
+        place, at = d["place"], _parse(d.get("at")) or now
+        was = [p for p in d.get("photos") or [] if isinstance(p, dict)]
+        photos, gone = _check_photos(db, sig_cache, pid, d, existing, now, before=at)
+        if not gone:
+            continue
+        patch, drop = None, False
+        if photos:
+            left = _more_left(d.get("viewLeftOut"), _left(gone))
+            patch = dict(_view_fields(place, left), photos=photos)
+        elif d.get("kind") == "idea" and was:
+            alt, note = _idea_photo(db, sig_cache, place, was[0], existing, at, now, photos_by_job, pid)
+            if alt:
+                patch = {"photos": [alt], "viewNote": note, "viewLeftOut": None}
+            elif d.get("status") == "held":
+                patch = {"viewNote": note} if note != d.get("viewNote") else None
+            else:
+                drop = True
+        if patch is None and not drop:
+            continue                    # a job's post without its photos says nothing: it stands
+        # As the post stands now: it may have gone up, or he may have
+        # changed it, while this ran.
+        ref = db.collection("socialPosts").document(pid)
+        snap = ref.get()
+        now_d = (snap.to_dict() or {}) if snap.exists else {}
+        if now_d.get("status") not in live or _hands_off(now_d) or \
+                [p.get("id") for p in now_d.get("photos") or [] if isinstance(p, dict)] != [p.get("id") for p in was]:
+            continue
+        if drop:
+            ref.delete()
+            existing.pop(pid, None)
+            print("social: seasonal post taken off, its photo's spot is on another post lately:", pid)
+        else:
+            patch["updatedAt"] = _stamp()
+            ref.set(patch, merge=True)
+            d.update(patch)
+        changed += 1
+    return changed
+
+
+def same_spot_look(db=None, now=None):
+    """What the same-spot check finds now, changing nothing but photoSigs
+    (POST /social/same-spot, the owner's): for each post up or planned in
+    the last FEED_DAYS or to come, the photos it would leave off and why;
+    and the photos next week's Google post would add to the profile, with
+    those it would pass over."""
+    db = db or _db()
+    now = now or _now()
+    posts = {s.id: (s.to_dict() or {}) for s in db.collection("socialPosts").stream()}
+    cache, out = {}, []
+    since = now - datetime.timedelta(days=FEED_DAYS)
+    for pid, d in sorted(posts.items(), key=lambda x: (_post_time(x[1]) or now, x[0])):
+        t = _post_time(d)
+        if d.get("status") not in SHOWN or not d.get("photos") or t is None or t < since:
+            continue
+        photos, gone = _check_photos(db, cache, pid, d, posts, now, before=t)
+        out.append({"id": pid, "place": d.get("place"), "at": t.isoformat(), "status": d.get("status"),
+                    "byHand": _hands_off(d), "keep": [p.get("id") for p in photos],
+                    "gone": [[g[0]["id"], g[1]["id"], g[2]] for g in gone]})
+    picks, same = _gallery_picks(db, settings(db).get("gPhotos") or {}, now)
+    return {"posts": out, "gallery": {"picks": [p["id"] for p in picks], "same": [list(x) for x in same]}}
 
 
 def _hooked(db, cfg):
@@ -1138,6 +1479,7 @@ def publish(db, pid, people=None, now=None, by_hand=False):
         return []
     ref = db.collection("socialPosts").document(pid)
     place = d.get("place")
+    _last_look(db, pid, d, ref, now)
     try:
         if place == "facebook":
             done = fb_post(db, d)
@@ -1189,6 +1531,33 @@ def publish(db, pid, people=None, now=None, by_hand=False):
         # the post is up whatever the like does).
         like_new(db, now, just=done["postId"])
     return [{"posted": pid, "link": done.get("link")}]
+
+
+def _last_look(db, pid, d, ref, now):
+    """The same-spot check once more as a post goes up, on what is up by now:
+    one photo from the same spot as another on it comes off, and so does one
+    its place showed in the last FEED_DAYS while another photo is left. It
+    never leaves a post without a photo, never changes a post he changed or
+    OK'd (_hands_off), and never stops a post going up. Changes `d`."""
+    if _hands_off(d) or not d.get("photos"):
+        return
+    try:
+        posts = {s.id: (s.to_dict() or {}) for s in
+                 db.collection("socialPosts").where("place", "==", d.get("place")).stream()}
+        cache = {}
+        photos, gone = _check_photos(db, cache, pid, d, posts, now, before=now, up_only=True)
+        if not photos:
+            # Everything on it went up here lately: the repeats of the post
+            # itself still come off, the rest stays.
+            photos, gone = _check_photos(db, cache, pid, d, {}, now, before=now, up_only=True)
+        if not gone or not photos:
+            return
+        patch = dict(_view_fields(d.get("place"), _more_left(d.get("viewLeftOut"), _left(gone))), photos=photos)
+        ref.set(dict(patch, updatedAt=_stamp()), merge=True)
+        d.update(patch)
+        print("social: same-spot check as it went up:", pid, patch["viewNote"])
+    except Exception as e:              # noqa: BLE001 -- a check never stops a post
+        print("social: same-spot check skipped for", pid, e)
 
 
 def _failed(db, people, d, why, by_hand):
@@ -2005,14 +2374,14 @@ def google_post(db, d, now):
         found = _g_find(h, where, body["summary"])
         if found:
             return {"postId": found.get("name"), "link": found.get("searchUrl"),
-                    "galleryAdded": _gallery(db, h, where, now)}
+                    "galleryAdded": _gallery(db, h, where, now, d)}
         raise RuntimeError(MAYBE_UP % "Google")
     except requests.RequestException as e:
         raise Retry("Google could not be reached (%s)" % e)
     if r.status_code >= 300:
         raise _g_error(r)
     got = r.json() or {}
-    added = _gallery(db, h, where, now)
+    added = _gallery(db, h, where, now, d)
     return {"postId": got.get("name"), "link": got.get("searchUrl"), "galleryAdded": added}
 
 
@@ -2033,15 +2402,24 @@ def _g_find(h, where, summary):
     return None
 
 
-def _gallery(db, h, where, now):
+def _gallery(db, h, where, now, post=None):
     """The week's new After photos into the profile's photos (Jonah, 27 Oct:
     "Add after photos weekly"), up to GALLERY_A_WEEK, each once. A week with
     fewer new ones fills the spare spots from finished jobs' older After
     photos (Jonah, 2 Nov: the past jobs' photos, dated by the camera, were
-    never "new"), so the whole back catalogue reaches the profile in time."""
-    done = settings(db).get("gPhotos") or {}
+    never "new"), so the whole back catalogue reaches the profile in time.
+    Never two from one spot (Jonah, 2 Dec 2026): one from the same spot as a
+    photo among the profile's photos is marked "same" in gPhotos and never
+    tried again; one like a Google post's photo is only passed over while
+    that post is up. Never raises: the post is up by now, whatever this does."""
     added, refused = [], []
-    for p in _gallery_picks(db, done, now):
+    try:
+        done = settings(db).get("gPhotos") or {}
+        picks, same = _gallery_picks(db, done, now, post)
+    except Exception as e:              # noqa: BLE001
+        print("social: gallery photos not picked:", e)
+        return added
+    for p in picks:
         try:
             r = requests.post(GBP_V4 + where + "/media", headers=h, timeout=60, json={
                 "mediaFormat": "PHOTO", "locationAssociation": {"category": "AT_WORK"}, "sourceUrl": p["url"]})
@@ -2059,21 +2437,48 @@ def _gallery(db, h, where, now):
             print("social: gallery photos stopped:", p["id"], r.status_code, r.text[:200])
             break
         added.append(p["id"])
-    if added or refused:
+    # A photo is marked "same" only beside one really among the profile's
+    # photos: when it repeats one of this week's picks that Google didn't
+    # take, or a Google post's photo (a post can be taken down), it is
+    # looked at again next week.
+    same = [pid for pid, like, kind in same if kind == "profile" or (kind == "pick" and like in added)]
+    if added or refused or same:
         day = now.date().isoformat()
-        _set(db, {"gPhotos": dict({pid: day for pid in added}, **{pid: "refused " + day for pid in refused})})
+        marks = {pid: day for pid in added}
+        marks.update({pid: "refused " + day for pid in refused})
+        marks.update({pid: "same " + day for pid in same})
+        try:
+            _set(db, {"gPhotos": marks})
+        except Exception as e:          # noqa: BLE001
+            print("social: gallery photos not marked:", e)
     return added
 
 
-def _gallery_picks(db, done, now):
-    """The photos this week's post puts on the profile: After photos from the
-    last 8 days first (newest first), then older ones from finished jobs. The
-    older ones go a job at a time -- the job with the fewest on the profile
-    so far, newest finished first -- so each week shows different jobs
-    instead of one job's whole set."""
+def _on_profile(v):
+    """A gPhotos value that means the photo went onto the profile (a day),
+    not "refused <day>" or "same <day>"."""
+    return bool(re.match(r"^\d{4}-\d{2}-\d{2}$", str(v or "")))
+
+
+def _gallery_picks(db, done, now, post=None):
+    """(picks, same): the photos this week's post puts on the profile, and
+    [(photo id, the photo it repeats, where that is: "profile" among the
+    profile's photos, "post" on a Google post, "pick" this week's)] for
+    those passed over. After photos
+    from the last 8 days first (newest first), then older ones from finished
+    jobs. The older ones go a job at a time -- the job with the fewest on
+    the profile so far, newest finished first -- so each week shows
+    different jobs instead of one job's whole set. A photo from the same
+    spot as one on the profile (photos added, Google posts up, `post`) or
+    one picked before it is passed over (photopick.same_spot). At most
+    GALLERY_LOOKS are compared a week, read GALLERY_READ at a time."""
     since = now - datetime.timedelta(days=8)
-    fresh, older = [], []
+    new_ones, older = [], []
+    there = {}                          # jobId -> its photos on the profile
     for jid, lst in after_photos(db).items():
+        for p in lst:
+            if _on_profile(done.get(p["id"])):
+                there.setdefault(jid, []).append(dict(p, job=jid, stage="after", _where="profile"))
         left = [p for p in lst if p["id"] not in done]
         if not left:
             continue
@@ -2084,16 +2489,53 @@ def _gallery_picks(db, done, now):
         if j.get("noPost") or j.get("removeWhy") or j.get("deletedAt"):
             continue
         new = [p for p in left if (_parse(p["at"]) or since) > since]
-        fresh.extend(new)
+        new_ones.extend(dict(p, job=jid, stage="after") for p in new)
         day = _finished(j)
         if day:
             shown = len(lst) - len(left)
-            older.extend(((shown + n, day, jid), p) for n, p in enumerate(q for q in left if q not in new))
-    picks = sorted(fresh, key=lambda x: x["at"], reverse=True)[:GALLERY_A_WEEK]
+            older.extend(((shown + n, day, jid), dict(p, job=jid, stage="after"))
+                         for n, p in enumerate(q for q in left if q not in new))
+    cache = {}
+    # The Google posts' photos are on the profile too, and so is this week's.
+    up = [post] if post else []
+    try:
+        up += [s.to_dict() or {} for s in db.collection("socialPosts").where("place", "==", "google").stream()]
+    except Exception as e:              # noqa: BLE001 -- the photos still go up, checked against the rest
+        print("social: google posts not read for the gallery:", e)
+    for d in up:
+        if d is not post and (d.get("status") != "posted" or d.get("takenDownAt")):
+            continue
+        job = d.get("jobId") if d.get("kind") == "job" else None
+        shots = [dict(p, job=job) if job else p for p in d.get("photos") or [] if isinstance(p, dict) and p.get("id")]
+        for row in _sig_rows(db, [p for p in shots if not str(p["id"]).startswith("yt-")], cache, now):
+            if row.get("job"):
+                there.setdefault(row["job"], []).append(dict(row, _where="post"))
     # Turn (fewest shown first), then the newest finished job, then its newest photo.
     older.sort(key=lambda x: (x[0][0], _neg_day(x[0][1]), x[0][2]))
-    picks += [p for _, p in older[:GALLERY_A_WEEK - len(picks)]]
-    return picks
+    line = sorted(new_ones, key=lambda x: x["at"], reverse=True) + [p for _, p in older]
+    picks, same = [], []
+    looked = 0
+    for n, p in enumerate(line):
+        if len(picks) >= GALLERY_A_WEEK:
+            break
+        others = there.get(p["job"], []) + [dict(q, _where="pick") for q in picks if q["job"] == p["job"]]
+        if others:
+            if looked >= GALLERY_LOOKS:
+                continue                # compared enough this week: a job not on the profile yet still goes
+            if p["id"] not in cache:
+                # The next few read together, not one thumbnail at a time.
+                _sig_rows(db, [q for q in line[n:n + GALLERY_READ] if q["id"] not in cache], cache, now)
+            looked += 1
+            rows = _sig_rows(db, [p] + others, cache, now)
+            for row, q in zip(rows[1:], others):
+                row["_where"] = q["_where"]
+            kept, gone = photopick.fresh(rows[:1], rows[1:])
+            if not kept:
+                # The photo it repeats, and where that is.
+                same.append((p["id"], gone[0][1]["id"], gone[0][1]["_where"]))
+                continue
+        picks.append(p)
+    return [{k: p[k] for k in ("id", "url", "thumb", "at")} for p in picks], same
 
 
 def _neg_day(day):

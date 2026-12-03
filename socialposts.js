@@ -49,7 +49,7 @@
     instagram: 'Days Facebook doesn’t already have the same job. Every post here carries its photos, and uses Facebook’s ' +
       'words. A link in the words can’t be tapped on Instagram.',
     google: 'A Google post stays on your profile, so one fresh one every week is the point — early in the week, before ' +
-      'the searches pick up. The week’s new After photos go onto the profile with it.',
+      'the searches pick up. The week’s new After photos go onto the profile with it, never two from the same spot.',
     nextdoor: 'Nextdoor’s own advice: Thursday or Friday, 5–7 pm, and a new post about every two weeks — more reads as ' +
       'selling to the neighbours.',
   };
@@ -329,6 +329,7 @@
         '<li>Each slot gets a job you finished with its After photos — the newest first, then the rest of the season ' +
           'through the winter. With none left, one of the month’s seasonal posts.</li>' +
         '<li>Never a customer’s name, street or price. Anything that slips through waits for your OK.</li>' +
+        '<li>Never two photos from the same spot on a post, or a spot that place showed in the last 3 months.</li>' +
         '<li>The evening before, your phone is told what goes up tomorrow, so you can change or stop one.</li>' +
       '</ul>' +
       '<p class="hint">The times to start with (you can change them):</p>' + slotsSummaryHtml(DEFAULT_SLOTS) +
@@ -506,6 +507,9 @@
     }
     const close = '<div class="field-actions"><button class="btn btn-sm" onclick="spChoose(\'' + id + '\')">Done choosing</button></div>';
     const leftWhy = (post, pid) => ((post.photosLeftOut || []).find(l => l.id === pid) || {}).why;
+    // Left out by the same-spot check (social.py viewLeftOut): said on the
+    // photo, so he can put it back with a tap.
+    const sameSpot = (post, pid) => (post.viewLeftOut || []).some(l => l && l.id === pid);
     const rows = jobShots[p.jobId];
     if (!rows) return '<p class="hint">Reading this job’s photos…</p>' + close;
     if (!rows.length) return '<p class="hint">This job has no photos to choose from.</p>' + close;
@@ -517,12 +521,15 @@
         'onclick="spPick(\'' + id + '\', \'' + safeId(x.id) + '\')" aria-label="' + (at !== -1 ? 'Take this photo off the post' : 'Put this photo on the post') + '">' +
         '<img src="' + esc(x.thumb) + '" alt="" loading="lazy">' +
         (at !== -1 ? '<span class="sp-pick-n">' + (at + 1) + '</span>' : '') +
-        (leftWhy(p, x.id) ? '<span class="sp-pick-warn" aria-label="Claude left this one out">⚠️</span>' : '') + '</button>';
+        (leftWhy(p, x.id) ? '<span class="sp-pick-warn" aria-label="Claude left this one out">⚠️</span>'
+          : at === -1 && sameSpot(p, x.id) ? '<span class="sp-pick-warn" aria-label="Left out: same spot as another photo">📷</span>' : '') + '</button>';
     };
     return '<div class="sp-chooser"><p class="hint">' +
         (most === 1 ? 'This post takes 1 photo: tap one to swap it in.'
           : 'Tap a photo to put it on the post or take it off. It takes up to ' + most + '; once it’s full, a new one replaces the last. ' +
-            'The numbers are the order they show in, and ★ on the photos above makes one first. ⚠️ means Claude left it out.') + '</p>' +
+            'The numbers are the order they show in, and ★ on the photos above makes one first. ⚠️ means Claude left it out.') +
+        ((p.viewLeftOut || []).length ? ' 📷 means it was left out for being from the same spot as another photo.' : '') +
+        ' Photos you choose go up as you set them, even two from the same spot.</p>' +
       ['after', 'before', 'during'].map(s => {
         const list = rows.filter(x => x.stage === s);
         return list.length ? '<div class="sp-chooser-head">' + STAGE_WORDS[s] + '</div><div class="sp-photos">' + list.map(shot).join('') + '</div>' : '';
@@ -590,6 +597,7 @@
         '</span>').join('') + '</div>' +
         (p.place === 'nextdoor' && p.status === 'ready' ? '<p class="hint">Tap a photo to open it, save it, then add it in Nextdoor.</p>' : '')
         : '') +
+      (p.viewNote && !p.photosByHand ? '<p class="hint sp-view-note">📷 ' + esc(p.viewNote) + '</p>' : '') +
       (live && p.kind === 'job' && p.jobId ? chooserHtml(p) : '') +
       (live && p.status !== 'ready' && p.status !== 'posting'
         ? '<label class="sp-lbl">When<input type="datetime-local" id="spAt_' + id + '" value="' + esc(local) + '" ' +
@@ -853,9 +861,16 @@
     if (!p) return;
     const was = (p.photos || []).slice();
     if (lastPhotoStays(p, was.length)) return;
-    patchPost(id, { photos: was.filter((_, k) => k !== i), edited: true }, 'the photos');
-    if (window.showUndo) showUndo('Photo left out', () => patchPost(id, { photos: was }, 'the photos'));
+    const back = undoPhotos(p, was);
+    patchPost(id, Object.assign({ photos: was.filter((_, k) => k !== i) }, BY_HAND), 'the photos');
+    if (window.showUndo) showUndo('Photo left out', () => patchPost(id, back, 'the photos'));
   };
+  // Photos he puts on a post himself go up as he set them: the same-spot
+  // check (functions/social.py) leaves a post marked photosByHand alone,
+  // and what it said about the photos before no longer applies.
+  const BY_HAND = { edited: true, photosByHand: true, viewNote: null };
+  // Undo puts the photos back as they were, and whose they were.
+  const undoPhotos = (p, was) => ({ photos: was, photosByHand: !!p.photosByHand, viewNote: p.viewNote || null });
   // Instagram can't take a post with no photo.
   function lastPhotoStays(p, count) {
     if (p.place !== 'instagram' || count > 1) return false;
@@ -866,8 +881,9 @@
     const p = posts[id];
     if (!p || !(p.photos || [])[i]) return;
     const was = p.photos.slice();
-    patchPost(id, { photos: [was[i]].concat(was.filter((_, k) => k !== i)), edited: true }, 'the photos');
-    if (window.showUndo) showUndo('Moved to first', () => patchPost(id, { photos: was }, 'the photos'));
+    const back = undoPhotos(p, was);
+    patchPost(id, Object.assign({ photos: [was[i]].concat(was.filter((_, k) => k !== i)) }, BY_HAND), 'the photos');
+    if (window.showUndo) showUndo('Moved to first', () => patchPost(id, back, 'the photos'));
   };
   window.spChoose = async id => {
     const p = posts[id];
@@ -897,9 +913,10 @@
     const isOn = was.some(x => x.id === row.id);
     if (isOn && lastPhotoStays(p, was.length)) return;
     const full = !isOn && was.length >= most;
-    patchPost(id, { photos: isOn ? was.filter(x => x.id !== row.id) : was.slice(0, full ? most - 1 : most).concat(one), edited: true }, 'the photos');
+    const back = undoPhotos(p, was);
+    patchPost(id, Object.assign({ photos: isOn ? was.filter(x => x.id !== row.id) : was.slice(0, full ? most - 1 : most).concat(one) }, BY_HAND), 'the photos');
     const why = !isOn && ((p.photosLeftOut || []).find(l => l.id === row.id) || {}).why;
-    if (window.showUndo && (full || why)) showUndo(why ? 'Claude left this one out: ' + why : 'Swapped in for the last photo', () => patchPost(id, { photos: was }, 'the photos'));
+    if (window.showUndo && (full || why)) showUndo(why ? 'Claude left this one out: ' + why : 'Swapped in for the last photo', () => patchPost(id, back, 'the photos'));
   };
   window.spMove = (id, v) => {
     const t = new Date(v);
