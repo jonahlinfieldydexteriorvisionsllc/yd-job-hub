@@ -219,11 +219,53 @@ STRONG = (
      _rx(r"built (my|this|our) (tool|app|software|platform)|\bfree trial\b"
          r"|(made|recorded) (you )?a (quick |short |personali[sz]ed |custom )?video (for you|about your (business|website|company)"
          r"|showing (how )?(your|you) (business|could|can|are))")),
+    # Systems and apps sold by the month (Jonah, 2 Dec 2026, after one selling
+    # a lead finder came in as a lead: "people attempting to sell systems").
+    # The words of a product's sign-up page: "plans start at $20", "try it
+    # free", "7-day trial", "no credit card required". Weight 3, never enough
+    # alone: a dog daycare asks "can we try it free for a month?" or about a
+    # "30-day trial" of mowing. Sellers state it, customers ask it ("could you
+    # try it free first?", "plans start from $400?"), so a sentence ending in
+    # "?" doesn't count. A price is needed after "plans start" ("our plans
+    # start in spring" is a customer's); "monthly plan", "subscription",
+    # "cancel anytime" and "$100 a month" are left out (a monthly mowing plan,
+    # cancelling a snow contract, a budget a month).
+    (3, "it sells a subscription",
+     _rx(r"(\bplans? (start|starts|starting|begin|begins|from)( (at|from))? (just |only )?\$\s?\d"
+         r"|\bpricing (starts|starting|begins) (at|from) (just |only )?\$\s?\d"
+         r"|\b(starting|starts) (at|from) (just |only )?\$\s?\d[\d,]*(\.\d\d)?\s*(/|per|a|each)\s*(user|seat)\b"
+         r"|\btry (it|us|this|them|our (app|tool|system|software|platform|service)) (out )?(free|for free|risk[- ]free)\b"
+         r"|\b(\d+|seven|fourteen|thirty)[- ]day (free |risk[- ]free )?trial\b"
+         r"|\bfree for (\d+|seven|fourteen|thirty) days\b|\bfree for (the|your) first (week|month)\b"
+         r"|\bno credit card (is )?(required|needed)\b|\bsubscribe to our\b|\bget started (for )?free\b)"
+         r"(?![^.!?\n]*\?)")),
+    # ...which say they find him customers: "discover new customers", "people
+    # requesting your services". A customer asks for work at their place and
+    # never writes that; "get more customers" alone could be a shop wanting
+    # nicer beds, so "get", "send" and the like count only with "you".
+    (3, "it offers to find you customers",
+     _rx(r"\b(discovers?|finds?|uncovers?|track down) (more |new |potential |local |ideal |relevant |high[- ]paying "
+         r"|hundreds of |dozens of )+(customers|clients|homeowners|leads|jobs)\b"
+         r"|\b(get|bring|send|deliver|find|land|win) you (more |new |potential |local |ideal |high[- ]paying |verified )*"
+         r"(customers|clients|homeowners|jobs|work)\b"
+         r"|\b(people|homeowners|customers|clients|buyers) (who are )?(requesting|looking for|asking for|searching for"
+         r"|who need|who want) (your services|services like yours|what you (offer|sell|do))\b"
+         r"|\b(homeowners|people|customers|clients) who (requested|asked for|are requesting) (quotes?|estimates?|bids?)\b")),
+    # "Our system monitors ..." is a product talking. Only verbs no customer
+    # uses about their own sprinkler or work-order system: "our system finds
+    # vendors", "our platform sends you work orders", "our system tracks water
+    # use" are property managers and owners.
     (3, "it sells software or a demo",
      _rx(r"\bmy tool\b(?! ?shed)|\bour (software|platform|saas|app)\b|how it works\W{0,3} demo"
          r"|(book|watch) a (quick |free |short |live )?demo\b|(quick|free|short|live) (product )?demo\b(?! (day|of|the))"
          r"|video (showing|of) (exactly )?how (i|we|your business)\b|\bai (chat ?bots?|receptionists?|assistants?|phone agents?)\b"
-         r"|\b(scheduling|crm|estimating|invoicing|routing|payroll|hr) software\b")),
+         r"|\b(scheduling|crm|estimating|invoicing|routing|payroll|hr|quoting|dispatch|dashboard) (software|platform)\b"
+         r"|\bour (system|tool|bot|ai|algorithm|technology|platform|app|software) (monitors|scans|watches|automates"
+         r"|generates|answers (your |every |all )?(calls?|phones?|missed calls)|helps (businesses|contractors|companies"
+         r"|landscapers))\b"
+         r"|\bscreenshot proof\b|\bmonitors? (up to )?\d+ (links|websites|sites|keywords|pages|sources)\b"
+         r"|\bdemo available\b|\bbilling automation\b"
+         r"|\b(gets?|collects?|sends?|requests?) (more )?((5|five)[- ]star |google |online )?reviews (automatically|on autopilot)\b")),
     (3, "it offers to come by and sell you a service",
      _rx(r"\b(i'?ll|i will|we'?ll|we will|i'?m going to) be (in|around|near) your (area|neighborhood|building|office)"
          r"|(stop|come) by your (office|business|shop|building)"
@@ -237,7 +279,9 @@ STRONG = (
          r"|wholesale (mulch|stone|soil|pavers|plants)")),
 )
 WEAK = (
-    (2, "it's a pasted sales email (it has a Subject line)", _rx(r"(^|\n)\s*subject\s*:")),
+    # Spaces and tabs only before "subject": "\s*" ran over every following line
+    # break from every line, a minute on 32 KB of robot junk.
+    (2, "it's a pasted sales email (it has a Subject line)", _rx(r"(^|\n)[ \t]*subject[ \t]*:")),
     (2, "it talks about your business, not their yard",
      _rx(r"\b(businesses|companies) like yours|contractors like (you|yours)|\b(similar|local|other) (businesses|companies|contractors)\b"
          r"|in your (industry|niche|market)\b|\byour (customers|clients|competitors|competition|rankings?|leads|marketing|brand"
@@ -251,7 +295,13 @@ WEAK = (
          r"|noticed (that )?(you('re| are) (not|currently)|your (business|company|website|site|listing|google))")),
     (1, "it opens like a cold email",
      _rx(r"\bi (came across|found|stumbled (up)?on) (your|yd)\b|hope (this|my (message|email|note)) finds you"
-         r"|hope (your (day|week)|you're|you are) (is going|doing|going)")),
+         r"|hope (your (day|week)|you're|you are) (is going|doing|going)|\bwhat if (you|your (business|company|team)) could\b"
+         r"|\bwithout (spending|wasting) (hours|time|money) (searching|looking|on)\b")),
+    # One character class between the words and the link: "\s*[:>]*\s*" splits
+    # a long run of spaces every which way and took seconds on robot junk.
+    (1, "it sends you to a page to sign up",
+     _rx(r"\b(start|get started|sign up|join|try it|claim (it|yours|your spot)|learn more)( (here|now|today|free|at))?"
+         r"[\s:\-–—→>]*(https?://|www\.)")),
     (1, "it asks for a call or a meeting",
      _rx(r"(hop|jump) on a (quick |short )?(call|zoom)|set up a (quick |short )?(call|meeting|zoom)"
          r"|\b(10|15|20|30)[- ]min(ute)?s? (call|chat|meeting)|calendly|good time (to|for a) (chat|call|talk)")),
