@@ -16,6 +16,21 @@
 // numbers, the tax and the order. Both are real: the typed line is marked
 // `notDouble` and never asked about again. New receipts take off the typed line
 // they repeat by themselves (receipts.js typedRepeats).
+//
+// A receipt whose typed line came off remembers it, on its own rows on the job
+// (the typed line's id): `twinOffWhole` on every row of the receipt when the
+// typed line was the whole of it, `twinOffLine` on the one line it repeated.
+// With its twin gone the receipt was free, and a later typed line for the same
+// amount (the next load of the same topsoil, which has no receipt of its own
+// here) read as its repeat and could have been taken off too (Jonah, 4 Dec
+// 2026: "Yes, fix it"). So a receipt with any mark is never the whole of
+// another typed line, a receipt marked whole is never a line of one either
+// (all of it is accounted for), and a marked line is never paired again; its
+// other lines still are (the hinges typed in beside the screws stay found
+// once the screws come off). The price of that: a receipt typed in both as a
+// whole and line by line is found whole only when they are taken off together
+// (one Take off all does). Undo takes the mark back off with the line it put
+// back.
 (function () {
   'use strict';
 
@@ -40,15 +55,17 @@
     rows.filter(m => m && m.receiptId).forEach(m => {
       const g = groups[m.receiptId] = groups[m.receiptId] || { rid: m.receiptId, cents: 0, date: m.date, name: m.vendor || m.location || 'Receipt', no: m.orderNo || '', link: m.link || '' };
       g.cents += cents(m.price);
+      if (m.twinOffWhole) g.wholeOff = true;
+      if (m.twinOffWhole || m.twinOffLine) g.marked = true;
     });
     const out = [], usedGroup = {}, usedLine = {}, usedRc = {};
     const add = (m, kind, other) => out.push({ jobId: j._id, jobName: j.customerName || 'Untitled job', row: m, kind: kind, other: other });
     typed.forEach(m => {
       const c = cents(m.price);
-      const g = Object.values(groups).find(x => !usedGroup[x.rid] && x.cents === c && gap(x.date, m.date) <= WHOLE_DAYS);
+      const g = Object.values(groups).find(x => !x.marked && !usedGroup[x.rid] && x.cents === c && gap(x.date, m.date) <= WHOLE_DAYS);
       if (g) { usedGroup[g.rid] = true; add(m, 'whole', g); return; }
-      const l = rows.find(x => x && x.receiptId && !usedLine[x.id] && cents(x.price) === c && gap(x.date, m.date) <= LINE_DAYS && shareWord(x.item, m.item));
-      if (l) { usedLine[l.id] = true; add(m, 'line', { rid: l.receiptId, cents: c, date: l.date, name: l.vendor || l.location || 'Receipt', no: l.orderNo || '', link: l.link || '', item: l.item }); return; }
+      const l = rows.find(x => x && x.receiptId && !x.twinOffLine && !groups[x.receiptId].wholeOff && !usedLine[x.id] && cents(x.price) === c && gap(x.date, m.date) <= LINE_DAYS && shareWord(x.item, m.item));
+      if (l) { usedLine[l.id] = true; add(m, 'line', { rid: l.receiptId, lineId: l.id, cents: c, date: l.date, name: l.vendor || l.location || 'Receipt', no: l.orderNo || '', link: l.link || '', item: l.item }); return; }
       const hit = Object.entries(receipts).find(([rid, r]) => r && !groups[rid] && !usedRc[rid] && Number(r.totalCents) === c && gap(r.date, m.date) <= LINE_DAYS &&
         ['new', 'done'].indexOf(r.status) !== -1);
       if (!hit) return;
@@ -104,14 +121,42 @@
 
   const jobOf = key => (loadAllJobs() || []).find(j => ordId(j._id) === key);
   const hit = (jk, rk) => find().find(x => ordId(x.jobId) === jk && ordId(x.row.id) === rk);
-  // Back on a job, each to where it was: rows of `back` not there now.
+  // A job's rows with the typed lines of `xs` (sure repeats on that job) taken
+  // off, and each one's receipt marked with it (see the top): the whole
+  // receipt's rows here, or the one line.
+  function takeOff(list, xs) {
+    const off = new Set(xs.map(x => x.row.id)), mark = {};
+    const put = (id, key, val) => { const k = mark[id] = mark[id] || {}; if (!k[key]) k[key] = val; };
+    xs.forEach(x => {
+      // A typed line with no id (never seen: the form gives every row one)
+      // still marks its receipt, never with undefined (Firestore refuses it).
+      const was = x.row.id || 'typed';
+      if (x.kind === 'whole') list.forEach(m => { if (m && m.receiptId === x.other.rid && !m.twinOffWhole) put(m.id, 'twinOffWhole', was); });
+      else if (x.kind === 'line' && x.other.lineId) {
+        const l = list.find(m => m && m.id === x.other.lineId);
+        if (l && !l.twinOffLine) put(l.id, 'twinOffLine', was);
+      }
+    });
+    return list.filter(m => !(m && off.has(m.id))).map(m => (m && mark[m.id] ? Object.assign({}, m, mark[m.id]) : m));
+  }
+  // A mark naming one of `ids` comes off.
+  function unmark(m, ids) {
+    if (!m || !(ids.has(m.twinOffWhole) || ids.has(m.twinOffLine))) return m;
+    const c = Object.assign({}, m);
+    if (ids.has(c.twinOffWhole)) delete c.twinOffWhole;
+    if (ids.has(c.twinOffLine)) delete c.twinOffLine;
+    return c;
+  }
+  // Back on a job, each to where it was: rows of `back` not there now, and
+  // the marks they left on their receipts gone.
   function putBack(jobId, back) {
-    YDReceipts.changeJob(jobId, list => list.concat(back.filter(b => !list.some(m => m.id === b.id))));
+    const ids = new Set(back.map(b => b.id));
+    YDReceipts.changeJob(jobId, list => list.map(m => unmark(m, ids)).concat(back.filter(b => !list.some(m => m && m.id === b.id))));
     draw();
   }
   window.dblOff = function (jk, rk) {
     const x = hit(jk, rk);
-    if (!x || !YDReceipts.changeJob(x.jobId, list => list.filter(m => m.id !== x.row.id))) return;
+    if (!x || !YDReceipts.changeJob(x.jobId, list => takeOff(list, [x]))) return;
     draw();
     showUndo('Typed line taken off ' + x.jobName, () => putBack(x.jobId, [x.row]), 9000);
   };
@@ -119,16 +164,13 @@
     const all = find().filter(sure);
     const total = all.reduce((t, x) => t + cents(x.row.price), 0);
     const byJob = {};
-    all.forEach(x => { (byJob[x.jobId] = byJob[x.jobId] || []).push(x.row); });
+    all.forEach(x => { (byJob[x.jobId] = byJob[x.jobId] || []).push(x); });
     const ok = await ydConfirm('Their receipts stay on the jobs, so each job still has the cost once.',
       { title: 'Take off ' + all.length + ' typed lines (' + fmtMoney(total / 100) + ')?', ok: 'Take them off', cancel: 'Not yet' });
     if (!ok) return;
-    Object.keys(byJob).forEach(id => {
-      const off = new Set(byJob[id].map(m => m.id));
-      YDReceipts.changeJob(id, list => list.filter(m => !off.has(m.id)));
-    });
+    Object.keys(byJob).forEach(id => YDReceipts.changeJob(id, list => takeOff(list, byJob[id])));
     draw();
-    showUndo(all.length + ' typed lines taken off', () => Object.keys(byJob).forEach(id => putBack(id, byJob[id])), 15000);
+    showUndo(all.length + ' typed lines taken off', () => Object.keys(byJob).forEach(id => putBack(id, byJob[id].map(x => x.row))), 15000);
   };
   window.dblBoth = function (jk, rk) {
     const x = hit(jk, rk);
@@ -146,5 +188,7 @@
   ['yd-jobs-changed', 'yd-receipts', 'yd-auth'].forEach(ev => document.addEventListener(ev, soon));
   // onJob for one job: Materials & Purchases (quoted.js) leaves a typed line
   // that is surely a receipt's again out of what was bought.
-  window.YDDoubles = { draw: soon, find: find, onJob: onJob };
+  // takeOff: also marks a receipt whose typed line came off before receipts
+  // remembered it (its line is already gone, so only the mark is written).
+  window.YDDoubles = { draw: soon, find: find, onJob: onJob, takeOff: takeOff };
 })();

@@ -809,16 +809,28 @@
   // Returns the lines' indexes, or null when nothing was added.
   // The lines typed by hand that the rows a receipt is adding repeat: one to
   // the cent what they all come to, else one to the cent a row of them with a
-  // word in common. Close in date, and never one he said is real (doubles.js).
+  // word in common, each row taking off one typed line at most (two typed
+  // loads of the same topsoil are two loads, and one receipt line is one of
+  // them). Close in date, and never one he said is real (doubles.js).
+  // Returns `off`, those typed lines, and `rows`, the rows to add, each marked
+  // with the typed line it took off (twinOffWhole on all of them when it was
+  // the whole, else twinOffLine on the row it repeated): with its twin gone,
+  // the receipt must never be read as another typed line's repeat (doubles.js).
   function typedRepeats(list, add, date) {
     const c = v => Math.round((parseFloat(v) || 0) * 100);
     const days = (a, b) => Math.abs(Math.round((new Date(String(a).slice(0, 10) + 'T12:00:00') - new Date(String(b).slice(0, 10) + 'T12:00:00')) / 864e5));
     const typed = (list || []).filter(m => m && !m.receiptId && !m.notDouble && c(m.price) > 0);
     const total = add.reduce((t, a) => t + c(a.price), 0);
     const whole = typed.find(m => c(m.price) === total && days(m.date, date) <= 14);
-    if (whole) return [whole];
+    if (whole) return { off: [whole], rows: add.map(a => Object.assign({}, a, { twinOffWhole: whole.id || 'typed' })) };
     const words = s => String(s || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2);
-    return typed.filter(m => days(m.date, date) <= 7 && add.some(a => c(a.price) === c(m.price) && words(a.item).some(w => words(m.item).indexOf(w) !== -1)));
+    const rows = add.map(a => Object.assign({}, a)), off = [];
+    typed.forEach(m => {
+      if (days(m.date, date) > 7) return;
+      const a = rows.find(x => !x.twinOffLine && c(x.price) === c(m.price) && words(x.item).some(w => words(m.item).indexOf(w) !== -1));
+      if (a) { a.twinOffLine = m.id || 'typed'; off.push(m); }
+    });
+    return { off, rows };
   }
   function addToJob(rid, r, jobId, auto) {
     const hand = !auto && splitting[rid] && ticked[rid] && ticked[rid].size ? true : null;
@@ -852,9 +864,10 @@
     const job = changeJob(jobId, list => {
       // A line he typed for this same order comes off: the receipt says it
       // better, and both left on would count the cost twice (doubles.js).
-      typedOff = typedRepeats(list, add, date);
+      const rep = typedRepeats(list, add, date);
+      typedOff = rep.off;
       const off = new Set(typedOff.map(m => m.id));
-      return list.filter(m => !off.has(m.id)).concat(add);
+      return list.filter(m => !off.has(m.id)).concat(rep.rows);
     }, list => {
       const out = tickOrdered(list, idxs.map(i => ({ name: lines[i].name, sid: supplyOf(r, lines[i]), cents: lines[i].cents })),
         { orderNo: r.orderNo || '', vendor: r.vendor || '', rid, sid });
