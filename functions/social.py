@@ -1347,6 +1347,166 @@ def same_spot_look(db=None, now=None):
     return {"posts": out, "gallery": {"picks": [p["id"] for p in picks], "same": [list(x) for x in same]}}
 
 
+# The Google profile's photos from one spot put on before the check (Jonah,
+# 4 Dec 2026, "Yes, list them"): listed for him to OK, never taken off here.
+REPEATS_PAGES = 20      # pages of 100 of the profile's photos read at most
+
+
+def _profile_media(where):
+    """The profile's photos as Google lists them: [{name, sourceUrl,
+    googleUrl, thumb, views, made}]. Raises NotConnected / Retry /
+    RuntimeError, as posting does."""
+    h = {"Authorization": "Bearer " + _gtoken()}
+    out, token = [], None
+    for _ in range(REPEATS_PAGES):
+        params = {"pageSize": 100}
+        if token:
+            params["pageToken"] = token
+        try:
+            r = requests.get(GBP_V4 + where + "/media", headers=h, params=params, timeout=60)
+        except requests.RequestException as e:
+            raise Retry("Google could not be reached (%s)" % e)
+        if r.status_code >= 300:
+            raise _g_error(r)
+        got = r.json() or {}
+        for m in got.get("mediaItems") or []:
+            if m.get("mediaFormat", "PHOTO") != "PHOTO":
+                continue
+            try:
+                views = int((m.get("insights") or {}).get("viewCount") or 0)
+            except (TypeError, ValueError):
+                views = 0
+            out.append({"name": str(m.get("name") or ""), "sourceUrl": str(m.get("sourceUrl") or ""),
+                        "googleUrl": str(m.get("googleUrl") or ""),
+                        "thumb": str(m.get("thumbnailUrl") or m.get("googleUrl") or ""),
+                        "views": views, "made": str(m.get("createTime") or "")})
+        token = got.get("nextPageToken")
+        if not token:
+            break
+    return out
+
+
+def _match_media(photos, media):
+    """({photoId: Google's item}, {photoId: "address" | "look"}) for the
+    photos Job Hub put on the profile: by the address Job Hub gave Google
+    (sourceUrl), when Google gives it back; else, among the photos added
+    that day, the one whose colours read nearest Google's own copy."""
+    found, how = {}, {}
+    by_url = {m["sourceUrl"]: m for m in media if m["sourceUrl"]}
+    for p in photos:
+        m = by_url.get(p.get("url") or "")
+        if m:
+            found[p["id"]], how[p["id"]] = m, "address"
+    taken = {m["name"] for m in found.values()}
+    days = {}
+    for m in media:
+        t = _parse(m["made"]) if m["name"] not in taken and m["thumb"].startswith("https://") else None
+        if t:
+            days.setdefault(t.date().isoformat(), []).append(m)
+    want = [p for p in photos if p["id"] not in found and p.get("sig") and days.get(p.get("added"))]
+    need = {m["name"]: m for p in want for m in days[p["added"]]}
+
+    def read(m):
+        raw = _fetch(m["thumb"])
+        try:
+            return m["name"], (photopick.signature(raw) if raw else None)
+        except Exception:               # noqa: BLE001 -- unreadable: not matched by its look
+            return m["name"], None
+    sigs = dict(_side_by_side(read, list(need.values()))) if need else {}
+    pairs = []
+    for p in want:
+        for m in days[p["added"]]:
+            s = sigs.get(m["name"])
+            d = photopick.apart({"sig": p["sig"]}, {"sig": s}) if s else 1.0
+            if d < photopick.ALIKE:
+                pairs.append((d, p["id"], m["name"]))
+    used = set()
+    for d, pid, name in sorted(pairs):
+        if pid in found or name in used:
+            continue
+        found[pid], how[pid] = need[name], "look"
+        used.add(name)
+    return found, how
+
+
+def profile_repeats(db=None, now=None):
+    """The photos Job Hub put on the Google profile (gPhotos), grouped by
+    spot (photopick.same_spot), each looked up among the profile's photos:
+    still there, its views, Google's name for it. In a group the one Google
+    has shown most stays (`keep`); the others (`extra`) are what would come
+    off. Changes nothing but photoSigs (POST /social/profile-repeats, the
+    owner's)."""
+    db = db or _db()
+    now = now or _now()
+    cfg = settings(db)
+    added = {pid: day for pid, day in (cfg.get("gPhotos") or {}).items() if _on_profile(day)}
+
+    def read(pid):
+        try:
+            s = db.collection("jobPhotos").document(pid).get()
+            return pid, ((s.to_dict() or {}) if s.exists else None)
+        except Exception as e:          # noqa: BLE001 -- counted as unread, not lost
+            print("social: profile photo not read:", pid, e)
+            return pid, None
+    docs = dict(_side_by_side(read, sorted(added))) if added else {}
+    photos = [{"id": pid, "job": str(d.get("jobId") or ""), "stage": str(d.get("stage") or ""),
+               "at": str(d.get("at") or ""), "url": str(d.get("url") or ""),
+               "thumb": str(d.get("thumbUrl") or d.get("url") or ""), "added": added[pid]}
+              for pid, d in sorted(docs.items()) if d]
+    for row, p in zip(_sig_rows(db, photos, {}, now), photos):
+        p["sig"] = row.get("sig")
+    # One group per spot: a photo joins a group when it reads like any in it.
+    top = {p["id"]: p["id"] for p in photos}
+
+    def head(x):
+        while top[x] != x:
+            top[x] = top[top[x]]
+            x = top[x]
+        return x
+    for i, a in enumerate(photos):
+        for b in photos[i + 1:]:
+            if photopick.same_spot(a, b):
+                top[head(a["id"])] = head(b["id"])
+    groups = {}
+    for p in photos:
+        groups.setdefault(head(p["id"]), []).append(p)
+    g = cfg.get("google") or {}
+    media, error = [], None
+    if g.get("ok") and g.get("account") and g.get("location"):
+        try:
+            media = _profile_media(g["account"] + "/" + g["location"])
+        except (NotConnected, Retry, RuntimeError) as e:
+            error = str(e)[:300]
+    else:
+        error = "Google Business Profile isn't hooked up"
+    found, how = _match_media(photos, media) if media else ({}, {})
+
+    def member(p):
+        m = found.get(p["id"])
+        return {"id": p["id"], "job": p["job"], "stage": p["stage"], "at": p["at"], "added": p["added"],
+                "thumb": p["thumb"], "onGoogle": None if error else bool(m), "how": how.get(p["id"]),
+                "media": m["name"] if m else None, "views": m["views"] if m else None,
+                "googleUrl": m["googleUrl"] if m else None, "made": m["made"] if m else None}
+    out, extra = [], 0
+    for lst in groups.values():
+        if len(lst) < 2:
+            continue
+        rows = [member(p) for p in lst]
+        there = [r for r in rows if r["onGoogle"] is not False]
+        if len(there) < 2:
+            continue                    # one or none left on the profile: nothing repeats
+        # The one Google has shown most stays; then the first one put on.
+        there.sort(key=lambda r: (-(r["views"] or 0), r["made"] or r["added"], r["id"]))
+        out.append({"job": lst[0]["job"], "stage": lst[0]["stage"], "keep": there[0], "extra": there[1:],
+                    "gone": [r for r in rows if r["onGoogle"] is False]})
+        extra += len(there) - 1
+    out.sort(key=lambda x: (x["job"], x["keep"]["added"]))
+    return {"onProfile": len(added), "read": len(photos), "groups": out, "extra": extra,
+            "google": {"listed": len(media), "matched": len(found),
+                       "byAddress": sum(1 for v in how.values() if v == "address"),
+                       "byLook": sum(1 for v in how.values() if v == "look"), "error": error}}
+
+
 def _hooked(db, cfg):
     """Which places a post can go up in now. Nextdoor always: he posts it
     from Job Hub."""
