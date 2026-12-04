@@ -1507,6 +1507,37 @@ def profile_repeats(db=None, now=None):
                        "byLook": sum(1 for v in how.values() if v == "look"), "error": error}}
 
 
+def take_off_repeat(db=None, pid="", now=None):
+    """Takes one photo off the Google profile (POST /social/profile-repeat-off,
+    the owner's, his OK given for that photo): only when, looked at again
+    now, it is one of profile_repeats' `extra` -- never the one that stays,
+    never one Google can't be read for. Marked "same <day>" in gPhotos so
+    the weekly photos never put it back; gPhotosOff keeps what came off."""
+    db = db or _db()
+    now = now or _now()
+    rep = profile_repeats(db, now)
+    if rep["google"]["error"]:
+        return {"error": "Google can't be read just now: " + rep["google"]["error"]}
+    hit = next((x for g in rep["groups"] for x in g["extra"] if x["id"] == pid and x.get("media")), None)
+    if not hit:
+        return {"error": "That photo isn't one of the repeats on the profile now, so it was left alone"}
+    g = settings(db).get("google") or {}
+    if not hit["media"].startswith(g.get("account", "?") + "/" + g.get("location", "?") + "/media/"):
+        return {"error": "That photo isn't on this profile"}
+    try:
+        r = requests.delete(GBP_V4 + hit["media"], headers={"Authorization": "Bearer " + _gtoken()}, timeout=60)
+    except requests.RequestException as e:
+        return {"error": "Google could not be reached (%s)" % e}
+    except (NotConnected, Retry) as e:
+        return {"error": str(e)}
+    if r.status_code >= 300:
+        return {"error": str(_g_error(r))}
+    day = now.date().isoformat()
+    _set(db, {"gPhotos": {pid: "same " + day},
+              "gPhotosOff": {pid: {"media": hit["media"], "at": now.isoformat(), "views": hit.get("views")}}})
+    return {"ok": True, "id": pid, "media": hit["media"]}
+
+
 def _hooked(db, cfg):
     """Which places a post can go up in now. Nextdoor always: he posts it
     from Job Hub."""
