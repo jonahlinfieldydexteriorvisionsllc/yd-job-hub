@@ -1026,7 +1026,9 @@
   // Maintenance, whose labels Equipment rewrites; that board is the whole
   // crew's anyway). The fields to write, or null when nothing is needed.
   function crewPickupPatch(board, k) {
-    if (!board || board.virtual || board.crewOnly || board.ownerOnly === true || !k || k.auto === true || isCrewCard(k)) return null;
+    // Nor one marked not a crew task (15 Dec 2026, remind.js notCrew).
+    if (!board || board.virtual || board.crewOnly || board.ownerOnly === true || !k || k.auto === true || isCrewCard(k) ||
+        (YDRemind.notCrew && YDRemind.notCrew(k))) return null;
     const kind = cardType(board, k);
     if (!YDRemind.alwaysCrew || !YDRemind.alwaysCrew(kind)) return null;
     const patch = { labels: (k.labels || []).concat([CREW_LABEL.id]) };
@@ -2627,14 +2629,15 @@
     // Jonah (12 Oct 2026): a button that makes it a crew task, "so every
     // profile marked as a crew member can view it" -- the 👷 Crew tag, which
     // the crew can read from any board that is not private.
-    const crewTask = !!(type && type.crew);
+    const crewTask = !!(type && type.crew) && !(YDRemind.notCrew && YDRemind.notCrew(k));
     // Not on a private board (the crew never see it), nor on one whose cards
     // are not things to go and do (no kinds: To buy, the wish list).
     const crewOk = board.ownerOnly !== true && (crewTask || YDRemind.boardKinds(board).length > 0);
-    // A pickup is a crew task for good (10 Nov 2026): nothing to switch,
-    // either way.
+    // A pickup is a crew task (10 Nov 2026) unless marked not one (Jonah,
+    // 15 Dec 2026: "Make it so I can mark pickups as not crew tasks"): the
+    // same button switches it, keeping it a pickup.
     const always = !!(type && YDRemind.alwaysCrew && YDRemind.alwaysCrew(type.id));
-    const crewBtn = !editsBoard(board) || board.id === CREW_BOARD || !crewOk || always ? ''
+    const crewBtn = !editsBoard(board) || board.id === CREW_BOARD || !crewOk ? ''
       : '<button class="btn btn-sm" onclick="cardCrewTask(' + (crewTask ? 'false' : 'true') + ')">' +
           (crewTask ? 'Not a crew task' : '👷 Make it a crew task') + '</button>';
     const inDone = here === doneColOf(board);
@@ -2649,7 +2652,7 @@
         '<span class="bd-label" style="--c:' + safeColor(l.color) + ';color:' + inkOn(safeColor(l.color)) + '">' + esc(l.name) + '</span>').join('') + '</div>' : '') +
       '<div class="bd-detail-meta">' +
         '<span>📌 ' + esc(board.name) + '</span>' +
-        (type ? '<span>' + type.icon + ' ' + esc(type.name) + (always ? ' — always a crew task' : '') + '</span>' : '') +
+        (type ? '<span>' + type.icon + ' ' + esc(type.name) + (always ? (crewTask ? ' — a crew task' : ' — not a crew task') : '') + '</span>' : '') +
         (place ? '<span>' + place.icon + ' ' + esc(place.name) + '</span>' : '') +
         (k.due ? '<span>📅 ' + dueText(k) + (remind ? ' · ' + esc(remind.replace('Reminder: ', '')) : '') + '</span>' : '') +
         ((k.assignees || []).length ? '<span>👤 ' + k.assignees.map(a => esc(nameOn(a))).join(', ') + '</span>' : '') +
@@ -2810,8 +2813,13 @@
     }
     const labels = (k.labels || []).filter(id => id !== CREW_LABEL.id);
     if (on) labels.push(CREW_LABEL.id);
-    const type = on ? null : (k.type === 'crew' ? null : (k.type || null));
+    // A pickup stays a pickup either way: only marked (not) a crew task, its
+    // kind written down so losing 👷 Crew doesn't change what it is.
+    const kind = cardType(board, k);
+    const pickup = !!(YDRemind.alwaysCrew && YDRemind.alwaysCrew(kind));
+    const type = pickup ? kind : on ? null : (k.type === 'crew' ? null : (k.type || null));
     const patch = { labels: labels, type: type, updatedAt: nowIso(), updatedBy: myName() };
+    if (pickup || k.notCrew) patch.notCrew = pickup && !on ? true : null;
     Object.assign(k, patch);
     render(); renderCardDetail();
     writeCard(board.id, k.id, patch);
@@ -3312,7 +3320,7 @@
       (!kinds.length && !crew.length ? '' :
       group(kinds.length ? 'What it is &amp; who is on it' : 'Who is on it',
         (kinds.length ? 'The kind gives the card its colour.' : '') +
-          (crewKind ? ' 👷 A crew task' + (pickupKind ? ' — every pickup is one —' : '') +
+          (crewKind ? ' 👷 A crew task' + (pickupKind ? ' — every pickup is one, unless you mark it not a crew task on the card —' : '') +
             ' can be seen by every crew member, from any board that is not private.' : ''),
         // What it is gives the card its colour; whether it has a time is the
         // Time box's alone (Jonah, 15 Oct 2026).
@@ -3488,7 +3496,9 @@
   };
   window.cardTypeChanged = function () {
     const t = YDRemind.typeById(val('cdType'));
-    if (t && t.crew) {
+    // A pickup marked not a crew task keeps no 👷 Crew (the card window's switch).
+    const was = openCard && openCard.cardId ? (cards[openCard.boardId] || {})[openCard.cardId] : null;
+    if (t && t.crew && !(YDRemind.alwaysCrew && YDRemind.alwaysCrew(t.id) && YDRemind.notCrew && YDRemind.notCrew(was))) {
       const box = document.querySelector('.cdLabel[value="' + CREW_LABEL.id + '"]');
       if (box) box.checked = true;
     }
@@ -3762,6 +3772,9 @@
     // read off the card as it will be once saved -- a new title saying
     // "pick up" makes it one too.
     Object.assign(rec, crewPickupPatch(board, Object.assign({}, was, rec)) || {});
+    // 👷 Crew ticked by hand on a pickup marked not a crew task: a crew task
+    // again (the mark would say otherwise to whose it is).
+    if (was && was.notCrew === true && (rec.labels || was.labels || []).indexOf(CREW_LABEL.id) !== -1) rec.notCrew = null;
     cards[board.id] = cards[board.id] || {};
     cards[board.id][id] = Object.assign({ id: id }, was, rec);
     const added = !openCard.cardId;

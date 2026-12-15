@@ -5253,6 +5253,9 @@
      three buttons in one plain colour -- the tag above has the colours --
      all three in a row on a phone too. */
   .cal-placepick-b { --c:#4a5568; --ink:#fff; }
+  .cal-crewpick { margin-top:8px; }
+  .cal-crewpick:empty { display:none; }
+  .cal-crewpick .hint { margin-top:4px; }
   @media (max-width:720px) {
     .cal-placepick { grid-template-columns:repeat(3, minmax(0, 1fr)); }
     .cal-placepick-b { justify-content:center; text-align:center; padding:7px 8px; }

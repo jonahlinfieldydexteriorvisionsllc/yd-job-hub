@@ -1244,10 +1244,20 @@ def _is_crew_member(u):
     return u.get("crewMember") is True or (u.get("role") == "crew" and u.get("crewMember") is not False)
 
 
-def _whose(kind, cal_kind):
+def _not_crew(item):
+    """A pickup marked not a crew task (Jonah, 15 Dec 2026: "Make it so I can
+    mark pickups as not crew tasks"; remind.js notCrew -- keep the same):
+    then it is whoever is on it's, else whoever made it's, like any task."""
+    return isinstance(item, dict) and item.get("notCrew") is True
+
+
+def _whose(kind, cal_kind, item=None):
     """remind.js eventIsMine: on the Crew schedule everything is the crew's,
-    and a day on the Job schedule is the whole crew's when nobody is on it."""
-    return "crew" if cal_kind in ("crew", "jobs") else kind
+    and a day on the Job schedule is the whole crew's when nobody is on it.
+    A pickup marked not a crew task elsewhere is its maker's (_not_crew)."""
+    if cal_kind in ("crew", "jobs"):
+        return "crew"
+    return "" if _not_crew(item) and kind in CREW_TYPES else kind
 
 
 def _is_mine(on, kind, maker, u):
@@ -1274,7 +1284,7 @@ STORE_CARD_MAKER = "Job Hub (email)"
 
 
 def _unclaimed_pickup(k, board_id, kind):
-    if board_id != "pickups" or k.get("createdBy") != STORE_CARD_MAKER or kind in CREW_TYPES:
+    if board_id != "pickups" or k.get("createdBy") != STORE_CARD_MAKER or kind in CREW_TYPES or _not_crew(k):
         return False
     return not any(isinstance(a, dict) and a.get("uid") for a in k.get("assignees") or [])
 
@@ -1286,7 +1296,7 @@ def _whose_card(k, board_id, board, kind):
     it) is its maker's (remind.js cardIsMine: the same)."""
     if _unclaimed_pickup(k, board_id, kind):
         return "crew"
-    if (board or {}).get("ownerOnly") is True and kind in CREW_TYPES:
+    if ((board or {}).get("ownerOnly") is True or _not_crew(k)) and kind in CREW_TYPES:
         return ""
     return kind
 
@@ -1437,8 +1447,8 @@ def open_tasks(db, people, first, last, now):
                                 "title": str(one.get("title") or one.get("jobName") or "An entry"),
                                 "where": cal.get("name") or "a calendar", "time": one.get("time") if timed else "",
                                 "on": names(on), "recurring": False, "undated": False, "machine": False,
-                                "place": _place_of(one, kind, cal)},
-                         {cr.get("uid") for cr in on if isinstance(cr, dict)}, _whose(kind, cal.get("kind")),
+                                "place": _place_of(one, kind, cal), "notCrew": _not_crew(one)},
+                         {cr.get("uid") for cr in on if isinstance(cr, dict)}, _whose(kind, cal.get("kind"), one),
                          ev.get("createdBy") or "")
     except Exception as err:          # noqa: BLE001
         print("tasks: calendar entries not read:", err)
@@ -1478,7 +1488,7 @@ def open_tasks(db, people, first, last, now):
                 give(sees, {"day": day, "kind": kind, "icon": TYPES.get(kind) or "", "title": str(k.get("title") or "A card"),
                             "where": board.get("name") or "a board", "time": t if timed else "", "on": names(on),
                             "recurring": bool(k.get("recurring")), "undated": bool(k.get("_undated")), "machine": False,
-                            "place": _place_of(k, kind)},
+                            "place": _place_of(k, kind), "notCrew": _not_crew(k)},
                      {a.get("uid") for a in on if isinstance(a, dict)},
                      _whose_card(k, b.id, board, kind),
                      by_name.get(str(k.get("createdBy") or "").strip().lower(), ""))
@@ -1587,7 +1597,7 @@ def _usual(db, people, since, now, cals, boards, prefs):
                         kind = _type_of(one, cal=cal)
                         tag = _tag_of(kind, cal) or {}
                         on = {cr.get("uid") for cr in (one.get("crew") or []) if isinstance(cr, dict)}
-                        who = [u["uid"] for u in sees if _is_mine(on, _whose(kind, cal.get("kind")), ev.get("createdBy") or "", u)]
+                        who = [u["uid"] for u in sees if _is_mine(on, _whose(kind, cal.get("kind"), one), ev.get("createdBy") or "", u)]
                         # A job's day says it is one, whatever it was once tagged.
                         if _is_job_day(kind, cal.get("kind"), _known_on(cal, one.get("type"))):
                             kind, tag = "jobday", dict(tag, icon=TYPES["jobday"])
@@ -1607,7 +1617,8 @@ def _usual(db, people, since, now, cals, boards, prefs):
                                   "yd-remind-%s_%s_%s" % (cal_id, eid, day.isoformat()), tag.get("icon") or "")
                         elif morning and day == today:
                             for uid in who:
-                                day_list[uid].append((kind, title, tag.get("icon") or "", bool(tag.get("crew")),
+                                day_list[uid].append((kind, title, tag.get("icon") or "",
+                                                      bool(tag.get("crew")) and _whose(kind, cal.get("kind"), one) != "",
                                                       "" if kind == "jobday" else _place_of(one, kind, cal)))
                 except Exception as err:      # noqa: BLE001
                     print("reminders: entry", cal_id, eid, "not looked at:", err)
@@ -1655,7 +1666,7 @@ def _usual(db, people, since, now, cals, boards, prefs):
                         # A machine's own card: the machine is on the list already.
                         if k.get("auto") and k.get("equipmentId") and u.get("role") == "owner":
                             continue
-                        day_list[u["uid"]].append((kind, title, TYPES.get(kind) or "", kind in CREW_TYPES,
+                        day_list[u["uid"]].append((kind, title, TYPES.get(kind) or "", kind in CREW_TYPES and not _not_crew(k),
                                                    _place_of(k, kind)))
     except Exception as err:          # noqa: BLE001
         print("reminders: usual card reminders not read:", err)
@@ -1686,7 +1697,7 @@ def _usual(db, people, since, now, cals, boards, prefs):
                 if t["day"] < today:
                     late[uid].append((t["kind"], t["title"], t.get("icon") or ""))
                 elif t["undated"]:
-                    day_list[uid].append((t["kind"], t["title"], t.get("icon") or "", t["kind"] in CREW_TYPES,
+                    day_list[uid].append((t["kind"], t["title"], t.get("icon") or "", t["kind"] in CREW_TYPES and not t.get("notCrew"),
                                           t.get("place") or ""))
     except Exception as err:          # noqa: BLE001 -- the day's list still goes
         print("reminders: tasks from before not read:", err)

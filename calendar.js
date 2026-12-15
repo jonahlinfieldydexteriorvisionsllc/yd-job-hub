@@ -373,7 +373,7 @@
             day: x.day, layer: cal, ev: ev, calId: cid, id: base.id, orig: x.orig,
             title: (ic ? ic + ' ' : '') + name, name: name,
             color: color, ink: !jobDay && tag && tag.ink ? tag.ink : '', type: type,
-            tagName: tag ? tag.name : '', crewTag: !!(tag && tag.crew),
+            tagName: tag ? tag.name : '', crewTag: !!(tag && tag.crew) && !(cal.kind !== 'crew' && YDRemind.notCrew && YDRemind.notCrew(ev)),
             // Has to be ticked off (remind.js isTask), or it is "not done".
             task: YDRemind.isTask(type, isTimed(ev), where), after: key !== x.day,
             // Ticked off on the "any time" list, date by date (a repeat too).
@@ -432,7 +432,7 @@
           auto: 'card', id: x.card.id, boardId: x.board.id, done: x.done, doneAt: x.card.doneAt || '',
           title: ic + ' ' + (x.card.title || 'Card'), note: x.board.name,
           crew: x.card.assignees || [], place: YDRemind.placeOf(x.card, type),
-          crewPickup: YDRemind.unclaimedPickup(x.card, x.board) });
+          crewPickup: YDRemind.unclaimedPickup(x.card, x.board), notCrew: !!(YDRemind.notCrew && YDRemind.notCrew(x.card)) });
       });
       // A pickup with no date is ready now: today's, every day until it is
       // picked up (boards.js pickupsWaiting).
@@ -445,7 +445,7 @@
             auto: 'card', id: x.card.id, boardId: x.board.id, done: x.done, doneAt: x.card.doneAt || '',
             title: YDRemind.icon(x.type) + ' ' + (x.card.title || 'Card'), note: x.board.name + ' · ready to pick up',
             crew: x.card.assignees || [], place: YDRemind.placeOf(x.card, x.type),
-            crewPickup: YDRemind.unclaimedPickup(x.card, x.board) });
+            crewPickup: YDRemind.unclaimedPickup(x.card, x.board), notCrew: !!(YDRemind.notCrew && YDRemind.notCrew(x.card)) });
         });
       }
     }
@@ -837,7 +837,7 @@
   // not among the crew's either.
   // A day on the Job schedule is the crew's as well: where they are working.
   // So is a store's pickup with nobody on it (remind.js unclaimedPickup).
-  const isCrewOcc = o => (o.auto ? !!(YDRemind.typeById(o.type) || {}).crew || !!o.crewPickup : !!o.crewTag) ||
+  const isCrewOcc = o => (o.auto ? (!!(YDRemind.typeById(o.type) || {}).crew && !o.notCrew) || !!o.crewPickup : !!o.crewTag) ||
     (!o.auto && !!cals[o.calId] && (cals[o.calId].kind === 'crew' || cals[o.calId].kind === 'jobs'));
   // Who may tick a thing off. Jonah (15 Oct 2026): "Anyone a calendar is
   // shared with can tick anyone's task. Make this their own and 'anyone can
@@ -1966,7 +1966,7 @@
           : '<button class="btn btn-filled" onclick="calDoneShown(true)">✅ Mark done</button>') : '') +
         (editsCal(cal) ? '<button class="btn' + (o.task && canTick(o) && !mark ? '' : ' btn-filled') + '" onclick="calEditShown()">Edit</button>' : '') +
         // Not on the Crew schedule already, nor a day on a job.
-        (editsCal(cal) && cal.kind !== 'crew' && cal.kind !== 'jobs' && !(type && type.crew)
+        (editsCal(cal) && cal.kind !== 'crew' && cal.kind !== 'jobs' && !(type && type.crew && !(YDRemind.notCrew && YDRemind.notCrew(ev)))
           ? '<button class="btn btn-sm" onclick="calCrewTask()">👷 Make it a crew task</button>' : '') +
         // The crew and crew leads: the job's page made for them (crewjobs.js)
         // -- the gate code, the work, Directions -- a tap from the entry
@@ -2106,7 +2106,10 @@
         '<input type="hidden" id="evType" value="' + esc(type) + '"' +
           (YDRemind.knownOn(cals[calId], ev.type) ? ' data-picked="1"' : '') + '>' +
         '<div class="cal-tagpick" id="evTagChips"></div>' +
-        '<div class="hint cal-type-note" id="evTypeNote"></div></div>' +
+        '<div class="hint cal-type-note" id="evTypeNote"></div>' +
+        // A pickup: the crew's, or marked not a crew task (drawCrewPick).
+        '<input type="hidden" id="evNotCrew" value="' + (YDRemind.notCrew && YDRemind.notCrew(ev) ? '1' : '') + '">' +
+        '<div class="cal-crewpick" id="evCrewPick"></div></div>' +
       // Where it is done -- in the office or out -- its own question beside
       // the tag (Jonah, 22 Oct 2026: "stuff that i do at home vs stuff i do
       // out of the home"). Kept in #evPlace; `picked` once tapped (or saved
@@ -2515,10 +2518,13 @@
   // crew only look at My work, so a pickup there was nobody's to tick;
   // remind.js toCrewSchedule), when this person may add to it; anything
   // else where it was put.
-  function homeFor(calId, type) {
+  // `item`: the entry (one marked not a crew task stays where it is put).
+  function homeFor(calId, type, item) {
     const crew = cals[CREW_CAL];
-    return cals[calId] && YDRemind.toCrewSchedule(type, cals[calId]) && crew && editsCal(crew) ? CREW_CAL : calId;
+    return cals[calId] && YDRemind.toCrewSchedule(type, cals[calId], item) && crew && editsCal(crew) ? CREW_CAL : calId;
   }
+  // The editor's "not a crew task" mark (#evNotCrew), as an entry would carry it.
+  const edNotCrew = () => ({ notCrew: val('evNotCrew') === '1' });
   // In the editor: the tag (tapped, or following the title) says a pickup
   // on a calendar other than the Crew schedule -- ticked over to it,
   // with a word why under the tags. A calendar picked by hand after that
@@ -2528,7 +2534,7 @@
     const cal = c && cals[c.value], box = el('evType');
     if (!cal || !box) return;
     const type = box.value || typeOfEv({ title: val('evTitle') }, cal);
-    if (homeFor(cal.id, type) === cal.id) return;
+    if (homeFor(cal.id, type, edNotCrew()) === cal.id) return;
     const tag = YDRemind.tagOf(type, cal) || {};
     moveTo(CREW_CAL, (tag.icon ? tag.icon + ' ' : '') + (tag.name || 'A material pickup') + ' is a crew task: it goes on the ' +
       calName(CREW_CAL) + ', where the whole crew sees it and can tick it off.');
@@ -2537,6 +2543,50 @@
   window.calTypeNote = function () {
     const note = el('evTypeNote');
     if (note) note.textContent = typeNote;
+    drawCrewPick();
+  };
+  // Jonah (15 Dec 2026): "Make it so I can mark pickups as not crew tasks".
+  // Under the tags, for a pickup of any kind, two buttons: 👷 the crew's
+  // (on the Crew schedule, as since 10 Nov) or 🙋 not a crew task -- then it
+  // stays on the calendar picked, his like any other to-do. Not on the Job
+  // schedule (a job's day only), nor for someone who can't add to the Crew
+  // schedule (it never moves there for them anyway).
+  function drawCrewPick() {
+    const box = el('evCrewPick');
+    if (!box) return;
+    const c = document.querySelector('input[name="evCal"]:checked');
+    const cal = c && cals[c.value];
+    const type = val('evType') || (cal ? typeOfEv({ title: val('evTitle') }, cal) : '');
+    const crew = cals[CREW_CAL];
+    if (!cal || cal.kind === 'jobs' || !YDRemind.alwaysCrew || !YDRemind.alwaysCrew(type) || !crew || !editsCal(crew)) {
+      box.innerHTML = '';
+      return;
+    }
+    // On the Crew schedule everything is the crew's: no mark there (ticking
+    // it by hand, or someone of the crew on it, makes it a crew task).
+    if (cal.id === CREW_CAL && el('evNotCrew')) el('evNotCrew').value = '';
+    const off = val('evNotCrew') === '1';
+    box.innerHTML = '<div class="cal-tagpick cal-crewpick-b">' +
+      '<button type="button" class="cal-tagpick-b cal-placepick-b' + (off ? '' : ' on') + '" aria-pressed="' + !off + '" onclick="calNotCrew(false)">👷 A crew task</button>' +
+      '<button type="button" class="cal-tagpick-b cal-placepick-b' + (off ? ' on' : '') + '" aria-pressed="' + off + '" onclick="calNotCrew(true)">🙋 Not a crew task</button></div>' +
+      '<div class="hint">' + (off ? 'Stays on the calendar you pick, yours like any other to-do — no 👷 Crew; only someone ticked on it is reminded.'
+        : 'On the ' + esc(calName(CREW_CAL)) + ', where the whole crew sees it and can tick it off.') + '</div>';
+  }
+  window.calNotCrew = function (off) {
+    const box = el('evNotCrew');
+    if (!box) return;
+    box.value = off ? '1' : '';
+    const c = document.querySelector('input[name="evCal"]:checked');
+    if (off && c && c.value === CREW_CAL) {
+      // Everything on the Crew schedule is the crew's: back to My work.
+      const home = cals[WORK_CAL] && editsCal(cals[WORK_CAL]) ? WORK_CAL : '';
+      if (home) moveTo(home, 'Not a crew task: it goes on ' + calName(home) + ' instead of the ' + calName(CREW_CAL) + '.');
+      else showToast('Pick a calendar of your own first — everything on the ' + calName(CREW_CAL) + ' is a crew task');
+    } else if (off) {
+      typeNote = '';
+    }
+    calTypeNote();
+    if (!off) pickupToCrew();
   };
   // Until a tag is tapped, it follows the title as it is typed (remind.js
   // typeOf: "Pickup mulch" a material pickup, "Send the bid" an email to send, "Call
@@ -2834,7 +2884,11 @@
     Object.assign(rec, YDRemind.fromChoice(val('evRemind'), base, (me() || {}).uid));
     // A pickup goes on the Crew schedule, whichever calendar is ticked
     // (homeFor; the editor has ticked it over already, saying why).
-    return { rec: rec, calId: homeFor(calId, rec.type || typeOfEv({ title: title }, cals[calId])), base: base };
+    // Marked not a crew task: kept only on a pickup (null otherwise, so a
+    // retagged entry doesn't carry it).
+    const kindNow = rec.type || typeOfEv({ title: title }, cals[calId]);
+    rec.notCrew = !onJobs && val('evNotCrew') === '1' && YDRemind.alwaysCrew && YDRemind.alwaysCrew(kindNow) && calId !== CREW_CAL ? true : null;
+    return { rec: rec, calId: homeFor(calId, kindNow, rec), base: base };
   }
 
   window.calSave = function () {
@@ -2872,7 +2926,9 @@
         (r.repeatUntil || null) !== (base.repeatUntil || null) || REPEAT_FIELDS.some(k => !same(r[k], was[k]));
       const ruleChanged = first.calId !== ed.calId || repeatChanged ||
         r.hasReminder !== !!base.hasReminder || (r.remindMins == null ? null : r.remindMins) !== (base.remindMins == null ? null : base.remindMins) ||
-        !!r.noReminder !== !!base.noReminder;
+        !!r.noReminder !== !!base.noReminder ||
+        // Marked (or no longer) not a crew task: about the whole entry.
+        (r.notCrew === true) !== (base.notCrew === true);
       // A date of a repeat on set days moved to another day, and nothing
       // else about the series changed: that date only (onSetDays).
       // Anything else changed with it is for that date too, so then it asks.
@@ -3879,7 +3935,7 @@
     const cal = cals[calId];
     if (!isOwner() || !cal || calId === CREW_CAL || !cals[CREW_CAL] || !window.YDDb) return;
     const from = today();
-    const list = Object.values(events[calId] || {}).filter(ev => ev && ev.id && homeFor(calId, typeOfEv(ev, cal)) !== calId &&
+    const list = Object.values(events[calId] || {}).filter(ev => ev && ev.id && homeFor(calId, typeOfEv(ev, cal), ev) !== calId &&
       lastDayOf(ev) >= from && !pickupsMoved.has(calId + '/' + ev.id));
     const moved = [];
     for (const ev of list) {
@@ -4159,7 +4215,10 @@
     const cal = o && cals[o.calId], base = cal && (events[o.calId] || {})[o.id];
     if (!base || !editsCal(cal) || cal.kind === 'crew' || cal.kind === 'jobs') return;
     if (!cals[CREW_CAL] || !editsCal(cals[CREW_CAL])) { showToast('The Crew schedule is still being set up — try again in a moment'); return; }
-    const next = Object.assign({}, o.ev || base, { type: null });
+    // A pickup marked not a crew task keeps its kind (only the mark goes).
+    const was = o.ev || base;
+    const keepKind = was.notCrew === true && YDRemind.alwaysCrew && YDRemind.alwaysCrew(typeOfEv(was, cal));
+    const next = Object.assign({}, was, { type: keepKind ? typeOfEv(was, cal) : null, notCrew: null });
     applyChange(o.calId, base, o.ev ? o : Object.assign({}, o, { ev: base }), next, 'all', CREW_CAL);
     closeCalModal(); render();
     showToast('Moved to the ' + cals[CREW_CAL].name + ' — every crew member can see it');

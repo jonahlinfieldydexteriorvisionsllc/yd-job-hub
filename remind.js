@@ -163,11 +163,18 @@
   // pickups", the same evening): rental, parts, check and equipment too.
   const CREW_SCHEDULE_TAGS = PICKUPS;
   const alwaysCrew = id => CREW_SCHEDULE_TAGS.indexOf(id) !== -1;
+  // Unless that one pickup is marked not a crew task (Jonah, 15 Dec 2026:
+  // "Make it so I can mark pickups as not crew tasks"): `notCrew` true on
+  // the entry or card. Then it is like any other task -- whoever is on it,
+  // else whoever made it -- stays on the calendar it was put on, and has no
+  // 👷 Crew. functions/reminders.py _not_crew: the same.
+  const notCrew = item => !!(item && item.notCrew === true);
   // Whether an entry of this tag belongs on the Crew schedule rather than
-  // the calendar it is on (the Job schedule has job days only).
-  function toCrewSchedule(type, cal) {
+  // the calendar it is on (the Job schedule has job days only). `item`:
+  // the entry, when there is one (marked not a crew task: stays).
+  function toCrewSchedule(type, cal, item) {
     const kind = kindOfCal(cal);
-    return alwaysCrew(type) && !!cal && kind !== 'crew' && kind !== 'jobs';
+    return alwaysCrew(type) && !!cal && kind !== 'crew' && kind !== 'jobs' && !notCrew(item);
   }
 
   // ------------------------------------------- where it is done
@@ -737,6 +744,7 @@
   function unclaimedPickup(card, board) {
     if (!card || !board || board.id !== 'pickups' || card.createdBy !== STORE_CARD_MAKER) return false;
     if ((card.assignees || []).some(a => a && a.uid)) return false;
+    if (notCrew(card)) return false;
     return !(typeById(typeOf(card, { board: board })) || {}).crew;
   }
   // A card keeps the NAME of whoever made it; makerOf turns that into them.
@@ -750,7 +758,7 @@
     // another board) is whoever made it's, not every crew member's, or it
     // would be nobody's. functions/reminders.py _whose_card: the same.
     const type = typeOf(card, { board: board });
-    return isMine(on, isPrivate(board) && (typeById(type) || {}).crew ? '' : type, maker, who);
+    return isMine(on, (isPrivate(board) || notCrew(card)) && (typeById(type) || {}).crew ? '' : type, maker, who);
   }
   // A calendar entry keeps the uid of whoever made it (from 12 Oct 2026; the
   // ones before are the owner's).
@@ -764,7 +772,8 @@
     const on = (ev.crew || []).map(c => c && c.uid).filter(Boolean);
     const kind = kindOfCal(cal);
     const type = kind === 'crew' || kind === 'jobs' ? 'crew' : typeOf(ev, { cal: cal });
-    return isMine(on, type, ev.createdBy || '', who);
+    // A pickup marked not a crew task: whoever made it's (notCrew).
+    return isMine(on, notCrew(ev) && type !== 'crew' && (typeById(type) || {}).crew ? '' : type, ev.createdBy || '', who);
   }
   // This person, as isMine wants them. `people`: uid -> user record, where
   // this device has them (the owner's and an admin's do; a crew phone knows
@@ -824,6 +833,7 @@
     // Always a crew task (10 Nov 2026: every kind of pickup), and whether an
     // entry of that tag belongs on the Crew schedule instead of its calendar.
     alwaysCrew: alwaysCrew,
+    notCrew: notCrew,
     toCrewSchedule: toCrewSchedule,
     // Where it is done (22 Oct 2026): the choices, a thing's place, and a
     // tag's usual one.
