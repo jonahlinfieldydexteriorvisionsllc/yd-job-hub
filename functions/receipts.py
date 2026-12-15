@@ -3727,6 +3727,13 @@ def read_problem(got, lines, tax, total):
         if not name:
             return "a line has no name"
         qty, each, amt = it.get("qty"), _cents(it.get("unit_price")), _cents(it.get("amount"))
+        # One of it: a paper receipt prints only the amount when a line is a
+        # single item (Menards' "5in exterior screws T25 12.98"). The lines
+        # and tax adding up to the total above is the check on the read. A
+        # job receipt with a drink on it was held for this, so the drink was
+        # never split off (15 Dec 2026).
+        if (not isinstance(qty, (int, float)) or qty <= 0) and amt > 0 and (not each or each == amt):
+            qty, each = 1, amt
         if not isinstance(qty, (int, float)) or qty <= 0 or not each:
             return "“%s” has no quantity or price" % name
         # Pennies of rounding per unit at most (3.5 tons at $41.99).
