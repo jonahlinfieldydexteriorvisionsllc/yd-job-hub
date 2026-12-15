@@ -1327,7 +1327,8 @@ def _not_a_receipt_seen(db, m, rid, what, report=None, **extra):
     not a receipt (_save): noted with its record, and none of what a receipt
     gets -- no "receipts" label, never sent on to QuickBooks."""
     if what == TO_PAY:
-        _seen(db, m["id"], "toPay", receiptId=rid, **extra)
+        # Unread in Gmail until paid and in QuickBooks (mark_read).
+        _seen(db, m["id"], "toPay", receiptId=rid, **dict(extra, read=False))
         if report is not None:
             report["toPay"] = report.get("toPay", 0) + 1
     else:
@@ -1672,8 +1673,9 @@ def _note_saved(db, m, saves, report=None, receipt=None, **extra):
             report["notReceipts"] = report.get("notReceipts", 0) + 1
     if kept:
         rids = [s[0] for s in kept]
+        # read False: still to be marked read in Gmail (mark_read).
         _seen(db, m["id"], "personal" if all(s[2] for s in kept) else "receipt", receiptId=rids[0],
-              **dict(extra, **dict(receipt or {}, **({"receiptIds": rids} if len(rids) > 1 else {}))))
+              **dict(extra, **dict(receipt or {}, read=False, **({"receiptIds": rids} if len(rids) > 1 else {}))))
     return kept
 
 
@@ -3248,6 +3250,154 @@ def label_mail(db, st=None):
     return len(todo)
 
 
+# READ AND UNREAD (Jonah, 15 Dec 2026: "i want to be able to assume unread
+# receipt emails havent been pulled to job hub or sent to qb"). An email the
+# hub pulled in is marked read in Gmail once nothing is left to do with it:
+# QuickBooks has it, or it is one QuickBooks never gets (Personal, set aside,
+# marked not a receipt, from before reading started, or forwarding to
+# QuickBooks is off). One whose forward failed stays unread under the
+# LABEL_QB_FAILED label, and comes off it, read, once a send works. A bill
+# still to pay stays unread until it is paid and sent. receiptMail/{mid}.read
+# False marks an email still to settle (None: its receipt was deleted from
+# the hub, the email left as it is); the first run (readBackfilledAt) settles
+# every email saved before this existed. Needs gmail.modify, like the labels.
+
+LABEL_QB_FAILED = "QB Forward Failed"
+READ_MAX = 1000             # emails settled per go; the rest go next run
+
+
+def _receipt_read_state(r, mid, outcome, fwd_on, since_ms):
+    """'done' | 'failed' | 'waiting' | 'gone' for one receipt of a pulled email."""
+    if not r:
+        return "gone"
+    status = stages.receipt_status(r)
+    if status == stages.RECEIPT_NOT:
+        return "done"
+    if status == stages.RECEIPT_TO_PAY:
+        return "waiting"
+    fwd = r.get("qbForward") or {}
+    if fwd.get("ok"):
+        return "done"
+    if fwd and fwd.get("ok") is False:
+        return "failed"
+    if outcome == "personal" or status == "aside" or _not_for_qb(r):
+        return "done"
+    if not fwd_on:
+        return "done"
+    at = next((int(x.get("at") or 0) for x in (r.get("mail") or [])
+               if isinstance(x, dict) and x.get("id") == mid), None)
+    if (at is not None and at < since_ms) or not _pick_mail(r, since_ms):
+        return "done"           # from before reading started: never forwarded
+    return "waiting"
+
+
+def _modify(mids, add=(), remove=()):
+    """Labels on and off these emails. A batch with an email in it that has
+    since been deleted is refused whole, so then they go one at a time and
+    the gone ones are passed over. NeedsPermission goes up."""
+    body = {}
+    if add:
+        body["addLabelIds"] = list(add)
+    if remove:
+        body["removeLabelIds"] = list(remove)
+    for i in range(0, len(mids), 1000):
+        chunk = mids[i:i + 1000]
+        try:
+            _gmail_call("POST", "/messages/batchModify", GMAIL_MODIFY, dict(body, ids=chunk))
+        except NeedsPermission:
+            raise
+        except RuntimeError:
+            for mid in chunk:
+                try:
+                    _gmail_call("POST", "/messages/%s/modify" % mid, GMAIL_MODIFY, body)
+                except NeedsPermission:
+                    raise
+                except RuntimeError as e:
+                    print("receipts: could not change", mid, e)
+
+
+def mark_read(db, st=None):
+    """Mark read the pulled emails that are done with, and label the ones
+    whose QuickBooks forward failed (above). Returns counts. Never raises:
+    it must never stop the read."""
+    state = db.collection("settings").document("receipts")
+    st = st if st is not None else (state.get().to_dict() or {})
+    out = {"read": 0, "failed": 0, "waiting": 0}
+    backfill = not st.get("readBackfilledAt")
+    try:
+        todo = {s.id: (s.to_dict() or {})
+                for s in db.collection("receiptMail").where("read", "==", False).limit(READ_MAX).stream()}
+        if backfill:
+            # Pulled before this existed: once, every one.
+            for outcome in ("receipt", "personal", "toPay"):
+                for s in db.collection("receiptMail").where("outcome", "==", outcome).stream():
+                    d = s.to_dict() or {}
+                    if "read" not in d and d.get("receiptId") and s.id not in todo:
+                        todo[s.id] = d
+        if not todo:
+            if backfill:
+                state.set({"readBackfilledAt": dg._now().isoformat()}, merge=True)
+            return out
+        since_ms = _since_ms(st)
+        fwd_on = st.get("forwardEmails") is True and bool(str(st.get("qbForwardTo") or "").strip()) \
+            and since_ms is not None
+        rids = {rid for d in todo.values() for rid in (d.get("receiptIds") or [d.get("receiptId")]) if rid}
+        rs, rid_list = {}, list(rids)
+        for i in range(0, len(rid_list), 300):
+            for s in db.get_all([db.collection("receipts").document(x) for x in rid_list[i:i + 300]]):
+                if s.exists:
+                    rs[s.id] = s.to_dict() or {}
+        done, failed, gone, waiting = [], [], [], []
+        for mid, d in todo.items():
+            got = {_receipt_read_state(rs.get(rid), mid, d.get("outcome"), fwd_on, since_ms or 0)
+                   for rid in (d.get("receiptIds") or [d.get("receiptId")]) if rid}
+            if "failed" in got:
+                failed.append(mid)
+            elif "waiting" in got:
+                waiting.append(mid)
+            elif got <= {"gone"}:
+                gone.append(mid)
+            else:
+                done.append(mid)
+        lid = None
+        if failed or any(todo[m].get("qbFailed") for m in done):
+            lid = _label_ids([LABEL_QB_FAILED])[LABEL_QB_FAILED]
+        new_failed = [m for m in failed if not todo[m].get("qbFailed")]
+        if new_failed:
+            _modify(new_failed, add=[lid])
+        was_failed = [m for m in done if todo[m].get("qbFailed")]
+        if was_failed:
+            _modify(was_failed, remove=["UNREAD", lid])
+        plain = [m for m in done if not todo[m].get("qbFailed")]
+        if plain:
+            _modify(plain, remove=["UNREAD"])
+    except NeedsPermission as e:
+        print("receipts: marking read not allowed yet:", e)
+        state.set({"labelsNeedPermission": True}, merge=True)
+        return out
+    except Exception as e:      # noqa: BLE001
+        print("receipts: marking read failed:", e)
+        return out
+    batch, n = db.batch(), 0
+    # Waiting and failed ones keep read False, so the backfill's (which had
+    # no read field) are looked at again next run.
+    for mids, patch in ((done, {"read": True, "qbFailed": False}), (failed, {"read": False, "qbFailed": True}),
+                        (waiting, {"read": False}), (gone, {"read": None})):
+        for mid in mids:
+            if patch == {"read": False} and todo[mid].get("read") is False:
+                continue
+            batch.set(db.collection("receiptMail").document(mid), patch, merge=True)
+            n += 1
+            if n % 400 == 0:
+                batch.commit()
+                batch = db.batch()
+    batch.commit()
+    if backfill:
+        state.set({"readBackfilledAt": dg._now().isoformat()}, merge=True)
+    out["read"], out["failed"], out["waiting"] = len(done), len(failed), len(waiting)
+    return out
+
+
 def from_photo(client, body, uid, who):
     """Returns ({id, vendor, total, lines, summary, what} or {error}, usage or None)."""
     mime = str(body.get("mediaType") or "").lower()
@@ -4185,6 +4335,9 @@ def run(client, manual=False):
                           "readBacklog": bool(report["waiting"] or report["errors"] or untriaged
                                               or (sort_failed and sort_fails < MAX_TRIES)
                                               or len(unseen) > len(fresh) or len(pending) > allowed)}
+        # Read in Gmail what is done with (mark_read): every run, so a
+        # forward sent again by hand clears within the half hour.
+        report["markedRead"] = mark_read(db, st_data)
         # The year's pull, a step each half-hourly run -- not on "Check email
         # now", which is for the new mail and should be quick.
         if not manual:
