@@ -2707,7 +2707,30 @@ def _vehicles_on(r):
     return list(out.items())
 
 
-def forward_to_qb(db, rid, raw=None, mime=None):
+# A photo whose send to QuickBooks fails is tried again by itself this long
+# after each failed try (receiptphotos.sweep, on the 5-minute run): three more
+# tries over about five hours, then it waits under "Not in QuickBooks yet" on
+# the Receipts tab with why (Jonah, 15 Dec 2026: "there should be automatic
+# retry for phone uploads and if they dont work after the retry they go to a
+# folder for me to see why"). A send is one Gmail email: no Claude call.
+QB_RETRY_MIN = (10, 60, 240)
+
+
+def _qb_failed(have, now, error, by_hand=False):
+    """The qbForward record of a failed send: how many tries so far, when the
+    next goes by itself, or `stuck` once they are used up. A send he asked
+    for by hand that fails is stuck at once: he is looking at it."""
+    prev = have if isinstance(have, dict) and not have.get("ok") else {}
+    tries = int(prev.get("tries") or 0) + 1
+    out = {"ok": False, "at": now.isoformat(), "error": str(error)[:200], "tries": tries}
+    if by_hand or tries > len(QB_RETRY_MIN):
+        out["stuck"] = True
+    else:
+        out["nextAt"] = (now + datetime.timedelta(minutes=QB_RETRY_MIN[tries - 1])).isoformat()
+    return out
+
+
+def forward_to_qb(db, rid, raw=None, mime=None, by_hand=False):
     """Email the receipt's photo to QuickBooks. Writes the outcome on the
     receipt (qbForward) and returns it."""
     from email.mime.image import MIMEImage
@@ -2716,10 +2739,12 @@ def forward_to_qb(db, rid, raw=None, mime=None):
     to = str(((db.collection("settings").document("receipts").get().to_dict() or {}).get("qbForwardTo")) or "").strip()
     ref = db.collection("receipts").document(rid)
     r = (ref.get().to_dict() or {})
-    now = dg._now().isoformat()
+    stamp = dg._now()
+    now = stamp.isoformat()
     if not to:
-        out = {"ok": False, "at": now, "error": "No QuickBooks receipt address set (Receipts → QuickBooks)"}
-        ref.set({"qbForward": out}, merge=True)
+        out = _qb_failed(r.get("qbForward"), stamp, "No QuickBooks receipt address set (Receipts → QuickBooks)", by_hand)
+        if r:
+            ref.update({"qbForward": out})
         return out
     if not stages.receipt_counts(r):
         # Marked not a receipt (or a bill still to pay) on the Receipts tab.
@@ -2760,18 +2785,26 @@ def forward_to_qb(db, rid, raw=None, mime=None):
         # words of the email (10 Nov 2026, the first real photo receipt).
         kind = _photo_kind(raw, mime)
         part = MIMEImage(raw, _subtype=kind)
-        part.add_header("Content-Disposition", "attachment", filename="receipt-%s.%s" % (rid[-12:], PHOTO_EXT["image/" + kind]))
+        # The name QuickBooks keeps it under: kept on the receipt, so the
+        # season check finds it even if the receipt's id changes later (a
+        # photo sent unread, then read: receiptphotos.read_kept).
+        fname = "receipt-%s.%s" % (rid[-12:], PHOTO_EXT["image/" + kind])
+        part.add_header("Content-Disposition", "attachment", filename=fname)
         msg.attach(part)
         resp = requests.post("https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
                              headers={"Authorization": "Bearer " + dg._gmail_access_token()},
                              json={"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode()}, timeout=60)
         if resp.status_code >= 300:
             raise RuntimeError("Gmail said %d: %s" % (resp.status_code, resp.text[:200]))
-        out = {"ok": True, "at": now, "to": to}
+        out = {"ok": True, "at": now, "to": to, "file": fname}
+        if by_hand:
+            out["byHandSend"] = True
     except Exception as err:                            # noqa: BLE001
         print("receipts: photo %s not sent to QuickBooks: %s" % (rid, err))
-        out = {"ok": False, "at": now, "error": str(err)[:200]}
-    ref.set({"qbForward": out}, merge=True)
+        out = _qb_failed(r.get("qbForward"), stamp, err, by_hand)
+    # Whole, not merged: a send that went must not keep the last failure's
+    # tries or stuck mark.
+    ref.update({"qbForward": out})
     return out
 
 
@@ -3398,21 +3431,61 @@ def mark_read(db, st=None):
     return out
 
 
-def from_photo(client, body, uid, who):
-    """Returns ({id, vendor, total, lines, summary, what} or {error}, usage or None)."""
+# Why Claude turned a photo away, said back to the phone (`refused`): a photo
+# that can never be read better is not tried again and again -- the phone
+# keeps it on the server instead (keep_unread), for Jonah to decide.
+REFUSED_NOT_RECEIPT, REFUSED_ZERO, REFUSED_PERSON, REFUSED_BAD = "notReceipt", "zero", "person", "badPhoto"
+
+
+def photo_bytes(body):
+    """(raw, mime, data) of a photo in a request, or (None, None, {error,
+    refused}) when it can't be one."""
     mime = str(body.get("mediaType") or "").lower()
     if mime not in PHOTO_TYPES:
-        return {"error": "Send a photo (JPEG or PNG)"}, None
+        return None, None, {"error": "Send a photo (JPEG or PNG)", "refused": REFUSED_BAD}
     data = re.sub(r"\s+", "", str(body.get("data") or ""))
     try:
         raw = base64.b64decode(data, validate=True)
     except Exception:                                   # noqa: BLE001
-        return {"error": "The photo didn't arrive whole — try again"}, None
+        return None, None, {"error": "The photo didn't arrive whole — try again"}
     if not raw or len(raw) > PHOTO_MAX:
-        return {"error": "That photo is empty or too big"}, None
+        return None, None, {"error": "That photo is empty or too big", "refused": REFUSED_BAD}
+    return raw, mime, data
+
+
+def photo_receipt(db, key):
+    """(id, record) of the receipt a photo already made (photoKey: the first
+    20 of the photo's sha1), or None."""
+    try:
+        for s in db.collection("receipts").where("photoKey", "==", key).limit(1).stream():
+            return s.id, (s.to_dict() or {})
+    except Exception as err:                            # noqa: BLE001
+        print("receipts: photo look-up failed:", err)
+    return None
+
+
+def from_photo(client, body, uid, who, owner=False, again=None):
+    """Returns ({id, vendor, total, lines, summary, what} or {error}, usage or None).
+    `owner`: Jonah sent it (only he files a receipt under Personal). `again`:
+    a photo kept unread before (keep_unread), read now -- its record, whose
+    photo, sender and QuickBooks send carry over (receiptphotos.read_kept)."""
+    raw, mime, data = photo_bytes(body)
+    if raw is None:
+        return data, None
     now = dg._now()
     who = str(who or "someone").strip()[:60]
     key = hashlib.sha1(raw).hexdigest()[:20]
+    # The same photo sent again (the phone never heard the answer, and tried
+    # again or asked for it to be kept): the receipt it made, not a second
+    # read -- nor a second send to QuickBooks.
+    if not again:
+        have = photo_receipt(dg._db(), key)
+        if have:
+            hid, h = have
+            return {"id": hid, "vendor": h.get("vendor") or "", "totalCents": h.get("totalCents") or 0,
+                    "lines": len(h.get("lines") or []), "summary": h.get("summary") or "", "what": "already",
+                    "to": (h.get("sentFor") or {}).get("to") or "", "name": "", "auto": "", "why": "",
+                    "filed": "", "personal": False}, None
     m = {"id": "photo-" + key, "threadId": "", "from": "Photo from " + who, "to": "",
          "subject": "Receipt photo", "date": now.isoformat(), "internalDate": int(now.timestamp() * 1000),
          "snippet": "", "text": "", "files": []}
@@ -3429,48 +3502,91 @@ def from_photo(client, body, uid, who):
     if err or not got:
         return {"error": "The receipt couldn't be read (%s) — try a clearer photo" % (err or "no answer")}, usage
     if not got.get("is_purchase"):
-        return {"error": "That doesn't look like a receipt"}, usage
+        return {"error": "That doesn't look like a receipt", "refused": REFUSED_NOT_RECEIPT}, usage
     # Nothing charged is no receipt (zero_amount; Jonah, 26 Oct 2026).
     if zero_amount(got):
-        return {"error": "That shows $0.00 — nothing was paid, so it isn't a receipt"}, usage
+        return {"error": "That shows $0.00 — nothing was paid, so it isn't a receipt", "refused": REFUSED_ZERO}, usage
     # A bank transfer is a paycheck, not a receipt. A personal purchase is
     # kept (Jonah, 21 Oct 2026: "personal receipts dont get deleted" -- it
     # used to be turned away), but whoever took the photo said where it was
     # for: it is never put there by itself, nor sent on to QuickBooks, and
     # waits in Receipts to sort for a person to say.
     if got.get("doc_type") == "person_payment":
-        return {"error": "That's a payment to a person, not a receipt — not added"}, usage
+        return {"error": "That's a payment to a person, not a receipt — not added", "refused": REFUSED_PERSON}, usage
     # A loan payment likewise waits for a person to say which loan, but goes
     # on to QuickBooks like any receipt, a loan on his home included (Jonah,
     # 10 Nov 2026), so it is never read as personal here (_file_personal).
     loan = got.get("kind") == LOAN_KIND
-    personal = got.get("whose") == "personal" and not loan
     db = dg._db()
     jobs = _jobs(db)
+    sent_for = _sent_for(db, body, jobs, uid, who, owner)
+    # Where it was sent for wins over the read (Jonah, 15 Dec 2026, keeping a
+    # receipt for every purchase, business and personal): a photo he says is
+    # Personal never goes to QuickBooks; one sent for a job, a truck or the
+    # shop is the business's, whatever Claude thought. Only a photo left to
+    # Job Hub to sort ("Just take it", or nothing said) goes by the read.
+    left_to_us = not sent_for["to"]
+    read_personal = got.get("whose") == "personal" and not loan
+    personal = sent_for["to"] == "personal" or (left_to_us and read_personal)
     rid, what = _save(db, m, got, jobs)
     lines, tax, total = lines_from(got)
-    sent_for = _sent_for(db, body, jobs, uid, who)
     auto = {"state": "needs", "why": "", "at": now.isoformat()}
+    filed = ""
     # Only a receipt this photo made is marked as the photo's: one it matched
     # (the same order, already emailed and maybe sorted) keeps what it had.
     if what == "new":
-        extra = {"addedBy": uid, "addedByName": who, "source": "photo", "sentFor": sent_for}
+        extra = {"addedBy": uid, "addedByName": who, "source": "photo", "photoKey": key}
+        if again:
+            extra.update({k: again[k] for k in ("addedBy", "addedByName", "createdAt") if again.get(k)})
         if sent_for["to"] == "job":
             extra["suggest"] = {"jobId": sent_for["jobId"], "why": "%s %s" % (who, HOW_WORDS.get(sent_for["how"], "picked it"))}
-        auto["why"] = sent_for.pop("problem", "") or (PERSONAL_WHY if personal else LOAN_WHY if loan else "") \
+        if left_to_us and sent_for["how"] == "claude" and owner and read_personal:
+            # His own, left to Job Hub, and read as a household's: filed under
+            # Personal by itself (the app files it, with Undo), never sent on.
+            sent_for.update({"to": "personal", "name": "Personal"})
+            sent_for.pop("problem", "")
+        auto["why"] = sent_for.pop("problem", "") or \
+            (PERSONAL_WHY if personal and sent_for["to"] != "personal" else LOAN_WHY if loan and left_to_us else "") \
             or _auto_problem(db, rid, got, lines, tax, total, sent_for["to"])
-        if not auto["why"]:
+        # Nowhere said yet (left to Job Hub, below): never 'ready' with no
+        # place, or a device would try to file it before Job Hub has looked.
+        if not auto["why"] and sent_for["to"]:
             auto["state"] = "ready"
         extra["sentFor"] = sent_for
         extra["auto"] = auto
         # The photo kept with it, then on to QuickBooks. Neither stops the
-        # receipt being added: a failed send can be done again from Receipts.
-        try:
-            extra["photoPath"] = keep_photo(rid, raw, mime)
-        except Exception as err:                        # noqa: BLE001
-            print("receipts: photo %s not kept: %s" % (rid, err))
+        # receipt being added: a failed send is tried again by itself
+        # (receiptphotos.sweep) and, still failing, waits under "Not in
+        # QuickBooks yet" on the Receipts tab.
+        if again and again.get("photoPath"):
+            extra["photoPath"] = again["photoPath"]
+        else:
+            try:
+                extra["photoPath"] = keep_photo(rid, raw, mime)
+            except Exception as err:                    # noqa: BLE001
+                print("receipts: photo %s not kept: %s" % (rid, err))
+        if again and (again.get("qbForward") or {}).get("ok"):
+            extra["qbForward"] = again["qbForward"]
         db.collection("receipts").document(rid).set(extra, merge=True)
-        if not personal:
+        # Left to Job Hub, for the business: where it goes by itself when the
+        # read says so plainly -- rock salt under Snow, the accountant under
+        # LLC, a delivery to a job's address on that job -- as an emailed
+        # receipt is (_save_all). Else it waits to sort with its best guess.
+        if left_to_us and not personal:
+            if _file_place(db, rid):
+                snap = (db.collection("receipts").document(rid).get().to_dict() or {})
+                filed = ", ".join(sp.get("name") or "" for sp in snap.get("splits") or [] if sp.get("name"))
+                auto = {"state": "done", "why": "", "at": now.isoformat(), "by": "Job Hub"}
+                db.collection("receipts").document(rid).set({"auto": auto}, merge=True)
+            else:
+                db.collection("receipts").document(rid).set({"sentFor": firestore.DELETE_FIELD}, merge=True)
+                if _file_by_address(db, rid, jobs):
+                    auto = {"state": "ready", "why": "", "at": now.isoformat()}
+                else:
+                    auto = {"state": "needs", "at": now.isoformat(),
+                            "why": "Job Hub couldn't tell where it goes — say where"}
+                    db.collection("receipts").document(rid).set({"sentFor": sent_for, "auto": auto}, merge=True)
+        if not personal and not (extra.get("qbForward") or {}).get("ok"):
             forward_to_qb(db, rid, raw, mime)
     else:
         # The same purchase was already here (its email came first). What
@@ -3478,6 +3594,7 @@ def from_photo(client, body, uid, who):
         # that receipt was read from another copy, so nothing is added by
         # itself, and one already sorted is left alone.
         sent_for.pop("problem", "")
+        db.collection("receipts").document(rid).set({"photoKey": key}, merge=True)
         have = (db.collection("receipts").document(rid).get().to_dict() or {})
         if have and stages.receipt_status(have) == "tosort" and not have.get("splits") and not have.get("sentFor"):
             auto["why"] = "this photo matched a receipt already here — check where it goes"
@@ -3490,7 +3607,7 @@ def from_photo(client, body, uid, who):
     return {"id": rid, "vendor": (got.get("vendor") or "").strip(), "totalCents": total, "lines": len(lines),
             "summary": (got.get("summary") or "").strip(), "what": what,
             "to": sent_for["to"], "name": sent_for.get("jobName") or sent_for.get("name") or "",
-            "auto": auto["state"], "why": auto["why"]}, usage
+            "auto": auto["state"], "why": auto["why"], "filed": filed, "personal": bool(personal)}, usage
 
 
 # ------------------------------------------------ where a photo is for
@@ -3511,11 +3628,16 @@ def from_photo(client, body, uid, who):
 # the job through the very code the "Add to job" button runs (receipts.js
 # autoSort) -- one way of adding lines to a job, not two. Anything unsure is
 # 'needs' with why, and waits in Receipts to sort for Jonah.
-HOW_WORDS = {"clock": "was clocked in on it", "page": "sent it from the job's page", "picked": "said it's for this job"}
+HOW_WORDS = {"clock": "was clocked in on it", "page": "sent it from the job's page", "picked": "said it's for this job",
+             "claude": "left it to Job Hub to sort"}
 # Why a photo Claude read as a household's waits for a person (from_photo).
 PERSONAL_WHY = "it looks like a personal purchase — say where it goes (not sent to QuickBooks)"
 LOAN_WHY = "it looks like a loan payment — say which loan (sent to QuickBooks)"
-PLACES_NOT_JOB = ("vehicle", "shop", "office")
+# Every place a receipt can be filed but a job (receipts.js PLACE_LIST): a
+# photo can be sent in for any of them (Jonah, 15 Dec 2026: "i need to be
+# able to select equipment, or any of the other options").
+PLACES_NOT_JOB = ("vehicle", "shop", "office", "property", "llc", "equipment", "upkeep", "marketing", "amenity",
+                  "snow", "travel", "sub", "loan", "card", "personal")
 # A receipt's lines are allowed to miss its total by this much (rounding on
 # the paper) and still count as adding up.
 ADD_UP_CENTS = 3
@@ -3535,14 +3657,18 @@ def _odometer(v):
     return n if 0 < n <= ODOMETER_MAX else None
 
 
-def _sent_for(db, body, jobs, uid, who):
+def _sent_for(db, body, jobs, uid, who, owner=False):
     """Where the sender says the photo is for, checked. A 'problem' key says
-    why it cannot go there by itself (taken off before it is saved)."""
+    why it cannot go there by itself (taken off before it is saved). Only the
+    owner files a receipt under Personal: anyone else's is the business's
+    until he says."""
     to = str(body.get("forTo") or "").strip()
     job_id = str(body.get("jobId") or "").strip()[:80]
     how = str(body.get("how") or "").strip()
     if not to and job_id:
         to, how = "job", how or "clock"     # an older app: only the clocked-in job came
+    if to == "personal" and not owner:
+        to = ""
     out = {"to": to if to in ("job",) + PLACES_NOT_JOB else "", "jobId": "", "jobName": "", "equipmentId": "",
            "name": "", "how": how if how in HOW_WORDS else "picked", "by": uid, "byName": who}
     if out["to"] == "job":
@@ -3569,10 +3695,16 @@ def _sent_for(db, body, jobs, uid, who):
         if odo is not None:
             out["odometer"] = odo
     elif out["to"]:
-        out["name"] = {"shop": "Shop overhead", "office": "Office overhead"}[out["to"]]
-    else:
+        out["name"] = PLACE_NAMES.get(out["to"]) or PLACE_WORDS.get(out["to"]) or out["to"]
+    elif out["how"] != "claude":
         out["problem"] = "nobody said which job it's for"
     return out
+
+
+# The places PLACE_NAMES (the overheads and Crew amenities) leaves out, by
+# their receipts.js names.
+PLACE_WORDS = {"snow": "Snow", "travel": "Travel", "sub": "Subcontractor", "loan": "Loan payment",
+               "card": "Credit card payment", "personal": "Personal"}
 
 
 def read_problem(got, lines, tax, total):

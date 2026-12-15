@@ -6929,3 +6929,27 @@ html[data-night] #stormWrap .visit-kind-btn.on { background:var(--accent); borde
 /* Snow -> Bills: the trip charge, under the bill day. */
 .sb-trip { margin-top:10px; }
 .sb-trip .btn { min-height:44px; margin-left:4px; }
+
+/* ---- Receipts: photos not in QuickBooks yet, a photo kept unread, and the
+   season cleanup (receipts.js notInQbHtml, unreadHtml, seasonHtml; Jonah,
+   15 Dec 2026). 44px to tap; rows wrap on a phone, never sideways. ---- */
+.rc-notinqb { margin:0 0 14px; padding:8px 12px; border:1.5px solid var(--st-now, #b42318); border-radius:10px; background:var(--surface); }
+.rc-notinqb.flash, .rc-season.flash { animation:srchFlash 1.6s ease-out; }
+.rc-notinqb-head { font-size:15px; margin:2px 0 4px; }
+.rc-nq-row { border-top:1px solid var(--border); padding:9px 0; }
+.rc-nq-top { font-size:14px; overflow-wrap:anywhere; }
+.rc-nq-why { font-size:13.5px; margin:3px 0 6px; overflow-wrap:anywhere; }
+.rc-nq-btns, .rc-unread, .rc-season-btns { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.rc-nq-btns .btn, .rc-unread .btn, .rc-season-btns .btn, .rc-qb .btn, .rc-season-row .btn { min-height:44px; }
+.rc-season-row .btn { min-width:44px; }
+.rc-unread { margin:6px 0; font-size:13.5px; }
+.rc-for-quick { grid-column:1 / -1; text-align:left; }
+.rc-season { margin-top:18px; padding:10px 12px; border:1px dashed var(--border-strong); border-radius:10px; }
+.rc-season-head { display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; justify-content:space-between; font-size:15px; }
+.rc-season-years { display:flex; flex-wrap:wrap; gap:6px; }
+.rc-season-years .rc-dest-chip { min-height:44px; min-width:56px; }
+.rc-season-sum { font-size:14px; margin:6px 0 8px; line-height:1.5; overflow-wrap:anywhere; }
+.rc-season-list { margin:4px 0 8px; font-size:13.5px; }
+.rc-season-list summary { cursor:pointer; padding:6px 0; min-height:32px; }
+.rc-season-row { display:flex; flex-wrap:wrap; gap:4px 10px; align-items:center; padding:4px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; }
+.rc-season-row > span:first-child { flex:1 1 160px; min-width:0; }

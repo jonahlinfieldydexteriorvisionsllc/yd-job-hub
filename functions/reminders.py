@@ -133,7 +133,9 @@ def _read_boards(db, first, last):
     return out
 
 
-def run():
+def run(client_fn=None):
+    """`client_fn`: makes the Claude client, for the one step here that may
+    read (a receipt photo Claude couldn't read the first time)."""
     db = dg._db()
     now = dg._now()
     since = now - datetime.timedelta(minutes=WINDOW_MIN)
@@ -180,6 +182,11 @@ def run():
         # (neighborasks.js): one buzz per run's finds, to the owner.
         ("neighbor asks", (), lambda: neighbor_asks(db, people, now)),
         ("crew shifts", (), lambda: crew_shifts(db, people, now)),
+        # Receipt photos on to QuickBooks: a failed send tried again by itself
+        # (10 min, 1 h, 4 h), one never sent that should be, a photo Claude
+        # couldn't read read again; one still failing is a buzz once and waits
+        # under Receipts -> Not in QuickBooks yet (receiptphotos.py).
+        ("receipt photos to quickbooks", (), lambda: _receipt_photos(db, people, now, client_fn)),
         # A job whose every piece of work is ticked off: a to-do on the
         # owner's My to-dos to go and look at it (workdone.js).
         ("work done", (), lambda: work_done(db, people, now)),
@@ -245,6 +252,14 @@ def run():
     if clocked.get("stopped"):
         sent.append({"clockStopped": clocked["stopped"]})
     return sent
+
+
+def _receipt_photos(db, people, now, client_fn=None):
+    import receiptphotos
+    got = receiptphotos.sweep(db, people, now, client_fn=client_fn)
+    if got.get("sent") or got.get("failed") or got.get("read"):
+        print("reminders: receipt photos: %d sent, %d failed, %d read again" % (got["sent"], got["failed"], got["read"]))
+    return got.get("told") or []
 
 
 def _map_pins(db, people, now):

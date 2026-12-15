@@ -1385,6 +1385,12 @@
         "switchTab('receipts')"));
       // Vehicle receipts still without the odometer (receipts.js; Jonah,
       // 10 Nov 2026: "odometer needs to be entered").
+      // Receipt photos that didn't reach QuickBooks after their tries, or
+      // Claude turned away (Jonah, 15 Dec 2026: "100% of the receipts i
+      // upload make it to quickbooks").
+      const nq = YDReceipts.notInQb ? YDReceipts.notInQb() : 0;
+      if (nq) rows.push(line('⚠️', '<b>' + plural(nq, 'receipt photo') + ' not in QuickBooks yet</b>',
+        'Tap to see why and fix them', '', 'rcOpenNotInQb()'));
       const odo = YDReceipts.odometerNeeded ? YDReceipts.odometerNeeded() : 0;
       if (odo) rows.push(line('🚚', '<b>' + plural(odo, 'vehicle receipt') + ' need' + (odo === 1 ? 's' : '') + ' the odometer</b>',
         'Type what the odometer said — at the top of Receipts', '', "switchTab('receipts')"));

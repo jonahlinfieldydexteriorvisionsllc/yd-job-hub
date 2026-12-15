@@ -28,7 +28,8 @@
     '/qb/estimate', '/qb/estimate-invoice', '/qb/invoice', '/social/plan-now', '/social/same-spot', '/social/post-now', '/social/google/check', '/social/rewrite',
     '/joblog/now', '/joblog/update', '/inbox/draft', '/estimate/crew', '/followup/thanks', '/qb/invoices-now', '/qb/estimates-now',
     '/qb/invoice-remind', '/qb/invoice-take', '/qb/payments-now', '/qb/change-order', '/docs/email',
-    '/digest/seo-report', '/digest/seo-trends', '/qb/snow-yes', '/geo/map-draft', '/reviews/check', '/reviews/reply', '/notes/sort'];
+    '/digest/seo-report', '/digest/seo-trends', '/qb/snow-yes', '/geo/map-draft', '/reviews/check', '/reviews/reply', '/notes/sort',
+    '/receipts/read-photo', '/receipts/qb-photos-check', '/receipts/photos-delete', '/receipts/qb-send'];
   const waitFor = path => (LONG_PATHS.indexOf(path) !== -1 ? LONG_MS : SHORT_MS);
 
   // How many asks are still waiting for their answer. The page never reloads
@@ -132,7 +133,14 @@
           (res.status === 400 && /unknown task/.test(payload.error || ''))) {
         throw new Error('Not switched on yet — the server is waiting for its update');
       }
-      if (!res.ok) throw new Error(payload.error || ('Request failed (' + res.status + ')'));
+      if (!res.ok) {
+        // What the server said, kept on the error: a receipt photo turned
+        // away for good (payload.refused) is handled apart from one that only
+        // failed this time (receipts.js sendQueued).
+        const err = new Error(payload.error || ('Request failed (' + res.status + ')'));
+        err.status = res.status; err.payload = payload;
+        throw err;
+      }
       return payload;
     },
   };

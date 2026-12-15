@@ -981,13 +981,15 @@
     let ok;
     if (byNote && ticked[rid] && !ticked[rid].size) ok = false;
     else if (f.to === 'job') ok = !!addToJob(rid, fresh, f.jobId, done);
-    else if (f.to === 'vehicle' || f.to === 'shop' || f.to === 'office') {
+    else if (f.to && f.to !== 'job' && DEST_NAME[f.to] && f.to !== 'aside') {
       // The odometer typed in when the photo was taken goes on with it.
       const odo = f.to === 'vehicle' ? readOdo(f.odometer) : null;
+      // A subcontractor or a loan is told apart by the store's name
+      // (assignElsewhere works it out); every other place by its own.
       ok = assignElsewhere(rid, fresh, f.to, f.to === 'vehicle'
         ? Object.assign({ equipmentId: f.equipmentId || '', name: f.name || 'Vehicle' },
             odo != null ? { odometer: odo, odometerAt: f.at || at, odometerBy: f.by || '' } : {})
-        : { name: f.name || DEST_NAME[f.to] }, done);
+        : f.to === 'sub' || f.to === 'loan' ? null : { name: f.name || DEST_NAME[f.to] }, done);
     }
     delete splitting[rid];
     if (!ok) {
@@ -1006,6 +1008,12 @@
   function sentForHtml(r) {
     const f = r.sentFor, a = r.auto || {};
     if (!f || !toSortNow(r)) return '';
+    // "Just take it": nowhere said, left to Job Hub.
+    if (!f.to) {
+      const by = f.byName ? esc(f.byName) + ' ' : '';
+      return a.state === 'needs' && a.why ? '<div class="rc-needs"><b>Needs you:</b> ' + esc(a.why) +
+        '<div class="rc-needs-for">Sent in' + (by ? ' by ' + by.trim() : '') + ' with “Just take it”</div></div>' : '';
+    }
     const where = f.to === 'job' ? (f.jobName ? '<b>' + esc(f.jobName) + '</b>' : 'a job')
       : '<b>' + esc(f.name || DEST_NAME[f.to] || '') + '</b>';
     // Your note said where (functions/receiptnotes.py), not a photo.
@@ -2220,16 +2228,16 @@
     const why = /^the order names /i.test(String((r.suggest || {}).why || '')) ? 'named on the order' : String((r.suggest || {}).why || '');
     return '<div class="rc-card" id="rc_' + rid + '">' +
       '<div class="rc-top">' +
-        '<span class="rc-vendor">' + esc(r.vendor || 'Receipt') + '</span>' +
+        '<span class="rc-vendor">' + esc(r.vendor || (r.unread ? 'Receipt photo' : 'Receipt')) + '</span>' +
         (r.orderNo ? '<span class="rc-tag">#' + esc(r.orderNo) + '</span>' : '') + joinedHtml(r) +
         '<span class="rc-tag">' + fmtDateMD(r.date) + '</span>' +
         (owed ? '<span class="rc-tag rc-owed">Owed</span>' : '') + tagChipsHtml(r) +
-        '<span class="rc-total">' + money(r.totalCents) + '</span>' +
+        (r.unread ? '<span class="rc-total muted" title="Not read yet">—</span>' : '<span class="rc-total">' + money(r.totalCents) + '</span>') +
       '</div>' +
       '<div class="rc-sum">' + summary +
         '<span class="muted">' + (summary ? '· ' : '') + esc(KIND[r.kind] || 'Other') + '</span></div>' +
       noteHtml(r, 'c') +
-      sentForHtml(r) +
+      sentForHtml(r) + unreadHtml(r, rid) +
       (r.whose === 'unsure' && !r.sentFor ? '<div class="rc-note">Claude was not sure this one is for the business.</div>' : '') +
       (sug && free.length && to === 'job' && !r.sentFor ? '<div class="rc-suggest">Looks like <b>' + jobNameHtml(sug.name, sug.est) + '</b>' +
         (why ? ' — ' + esc(why) : '') + '</div>' : '') +
@@ -2394,11 +2402,45 @@
     if (!r.photoPath && r.source !== 'photo') return f && f.via === 'email' ? qbEmailHtml(r, rid, f, compact) : '';
     if (compact) return f && f.ok ? '<span class="rc-tag rc-qb-ok" title="Sent to QuickBooks">📤 QB</span>' : '';
     return '<div class="rc-qb">' +
-      (r.photoPath ? '<button class="btn btn-sm" onclick="rcViewPhoto(\'' + rid + '\')">🖼 Photo</button>' : '') +
-      (f && f.ok ? '<span class="rc-tag rc-qb-ok">📤 Sent to QuickBooks ' + fmtDateMD(String(f.at || '').slice(0, 10)) + '</span>'
-        : '<span class="rc-tag rc-owed">Not in QuickBooks yet' + (f && f.error ? ' — ' + esc(f.error) : '') + '</span>' +
-          (sorts() && r.photoPath ? '<button class="btn btn-sm" onclick="rcToQb(\'' + rid + '\')">📤 Send to QuickBooks</button>' : '')) +
+      (r.photoPath ? '<button class="btn btn-sm" onclick="rcViewPhoto(\'' + rid + '\')">🖼 Photo</button>'
+        : r.photoGone ? '<span class="rc-tag">🧹 Photo cleared ' + fmtDateMD(String(r.photoGone.at || '').slice(0, 10)) +
+          (r.photoGone.why === 'personal' ? '' : ' — QuickBooks has it') + '</span>' : '') +
+      qbPhotoWords(r, rid, f) +
     '</div>';
+  }
+  // Where a photo stands with QuickBooks, in words, and what can be done.
+  function qbPhotoWords(r, rid, f) {
+    const btn = (fn, label) => sorts() ? '<button class="btn btn-sm" onclick="' + fn + '(\'' + rid + '\')">' + label + '</button>' : '';
+    if (f && f.ok) return '<span class="rc-tag rc-qb-ok">' + (f.byHand ? '📤 You put it in QuickBooks yourself'
+      : '📤 Sent to QuickBooks ' + fmtDateMD(String(f.at || '').slice(0, 10))) + '</span>' + qbHasWords(r);
+    if (f && f.held) return '<span class="rc-tag rc-owed">Held — not sent to QuickBooks until you say</span>' +
+      btn('rcQbAnyway', '📤 It’s a business receipt — send it');
+    if (f && f.held && !toSortNow(r)) return '<span class="rc-tag">📤 On its way to QuickBooks</span>';
+    if (f && f.stuck) return '<span class="rc-tag rc-owed" title="' + esc(f.error || '') + '">Didn’t reach QuickBooks — ' +
+      esc(plainQbWhy(f.error)) + '</span>' +
+      (r.photoPath ? btn('rcToQb', '📤 Try again') : '') + btn('rcQbByHand', '✓ I put it in QuickBooks myself');
+    if (f && f.nextAt) return '<span class="rc-tag">📤 On its way to QuickBooks — trying again by itself ' +
+      esc(timeWords(f.nextAt)) + '</span>' + (r.photoPath ? btn('rcToQb', '📤 Send it now') : '');
+    if (!f && (r.unread || (toSortNow(r) && !(r.splits || []).length))) return '<span class="muted">Goes to QuickBooks once it’s read or sorted (never if it’s Personal)</span>';
+    return '<span class="rc-tag rc-owed">Not in QuickBooks yet' + (f && f.error ? ' — ' + esc(f.error) : '') + '</span>' +
+      (r.photoPath ? btn('rcToQb', '📤 Send to QuickBooks') : '');
+  }
+  // What QuickBooks itself said at the last season check (qbHas).
+  function qbHasWords(r) {
+    const h = r.qbHas;
+    if (!h) return '';
+    return h.entityId ? '<span class="rc-tag rc-qb-ok" title="Checked ' + esc(String(h.at || '').slice(0, 10)) + '">✓ In QuickBooks’ books</span>'
+      : h.found ? '<span class="rc-tag">Waiting in QuickBooks’ For review — accept it there</span>'
+      : '<span class="rc-tag">Not in QuickBooks’ books at the last check — maybe not accepted from For review yet</span>';
+  }
+  // "at 3:40 PM" today, else "on Dec 16".
+  function timeWords(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return 'soon';
+    if (d.getTime() <= Date.now()) return 'in a few minutes';
+    return d.toDateString() === new Date().toDateString()
+      ? 'at ' + d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+      : 'on ' + d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
   }
   // One he forwarded to QuickBooks himself before Job Hub got to it
   // (`byHand`, receipts.py _sent_by_hand) is not sent a second time.
@@ -2429,6 +2471,252 @@
     } catch (e) {
       showToast('Not sent: ' + String((e && e.message) || e).slice(0, 120), 6000);
     }
+  };
+  // He put it in QuickBooks himself; or one Claude turned away is a receipt
+  // after all, sent now (receiptphotos.mark).
+  async function qbMark(rid, how, busy, done) {
+    if (!sorts() || !window.YDClaude) return;
+    showToast(busy);
+    try {
+      await window.YDClaude.post('/receipts/qb-send', { id: rid, how });
+      showToast(done);
+    } catch (e) {
+      showToast('Not done: ' + String((e && e.message) || e).slice(0, 120), 6000);
+    }
+  }
+  window.rcQbByHand = async function (rid) {
+    if (!(await ydConfirm('It leaves Not in QuickBooks yet and isn’t sent again.',
+        { title: 'You put this receipt in QuickBooks yourself?', ok: 'Yes, it’s in' }))) return;
+    qbMark(rid, 'byHand', 'Noting it…', '✓ Noted — it’s in QuickBooks');
+  };
+  window.rcQbAnyway = function (rid) { qbMark(rid, 'anyway', 'Sending it to QuickBooks…', '📤 Sent to QuickBooks'); };
+  // A photo kept unread: Claude reads it again now (receiptphotos.read_kept).
+  const readingPhoto = {};
+  window.rcReadPhoto = async function (rid) {
+    if (!sorts() || !window.YDClaude || readingPhoto[rid]) return;
+    readingPhoto[rid] = true;
+    redraw(true);
+    showToast('Claude is reading the photo…');
+    try {
+      const r = await window.YDClaude.post('/receipts/read-photo', { id: rid });
+      showToast('📖 Read: ' + (r.vendor || 'Receipt') + ' ' + money(r.totalCents) +
+        (r.filed ? ' — filed under ' + r.filed : r.auto === 'ready' ? ' — going on ' + (r.name || 'its place') : ''), 6000);
+    } catch (e) {
+      showToast('Still not read: ' + String((e && e.message) || e).slice(0, 120), 6000);
+    }
+    delete readingPhoto[rid];
+    redraw(true);
+  };
+  // Under the "Needs you" of a photo kept unread: read it again, or (held)
+  // say it is a receipt or not.
+  function unreadHtml(r, rid) {
+    const u = r.unread;
+    if (!u || !sorts()) return '';
+    const held = !!(r.qbForward && r.qbForward.held);
+    // (Its photo and, held, "It's a receipt — send it" are on the card's
+    // QuickBooks line below.)
+    return '<div class="rc-unread">' +
+      (u.nextReadAt && !held ? '<span class="muted">Claude reads it again by itself ' + esc(timeWords(u.nextReadAt)) + '.</span> ' : '') +
+      '<button class="btn btn-sm" onclick="rcReadPhoto(\'' + rid + '\')"' + (readingPhoto[rid] ? ' disabled' : '') + '>' +
+        (readingPhoto[rid] ? 'Reading…' : '📖 Read it again') + '</button>' +
+    '</div>';
+  }
+
+  // ------------------------------------------- not in QuickBooks yet
+  //
+  // Jonah, 15 Dec 2026: "if they dont work after the retry they go to a
+  // folder for me to see why they arent sending". A receipt photo whose send
+  // failed after all its tries (qbForward.stuck), or that Claude turned away
+  // and is held for him (qbForward.held) -- KEEP THE SAME as
+  // receiptphotos.not_in_qb. At the top of Receipts, with why, and on Home.
+  const isPhotoRc = r => !!r && (r.source === 'photo' || !!r.photoPath);
+  // Sent in before the server began sending again by itself: never sent by
+  // itself (it may have been entered by hand since), shown instead.
+  // KEEP THE SAME as receiptphotos.py SWEEP_FROM.
+  const QB_SWEEP_FROM = '2026-12-15';
+  // Still to sort and maybe a household's: not sent before a person says
+  // (receiptphotos.py _waits_for_personal).
+  function waitsForPersonal(r) {
+    if (!toSortNow(r) || (r.splits || []).length) return false;
+    const to = (r.sentFor && r.sentFor.to) || '';
+    return to === 'personal' || (!to && r.whose === 'personal' && r.kind !== 'loan_payment');
+  }
+  function notInQb(r) {
+    if (!isPhotoRc(r) || notForQb(r) || isAside(r)) return '';
+    const q = r.qbForward || {};
+    if (q.ok) return '';
+    // Filed by a person since: on its way within the hour.
+    if (q.held) return toSortNow(r) ? 'held' : '';
+    if (q.stuck) return 'stuck';
+    return String(r.createdAt || '') < QB_SWEEP_FROM && r.photoPath && !waitsForPersonal(r) ? 'old' : '';
+  }
+  // Why a send failed, in words (receiptphotos.py plain_why keeps the same).
+  function plainQbWhy(error) {
+    const e = String(error || '');
+    if (/No QuickBooks receipt address/i.test(e)) return 'QuickBooks’ receipt address isn’t set (Receipts → QuickBooks)';
+    if (/no photo kept|404|Not Found/i.test(e)) return 'the photo itself is missing from Job Hub';
+    if (/Gmail said 40[13]|invalid_grant|unauthori[sz]ed|access token/i.test(e)) return 'Job Hub’s Gmail sign-in needs fixing';
+    if (/Gmail said (5\d\d|429)|timed? ?out|connection|temporar/i.test(e)) return 'Gmail couldn’t be reached to send it';
+    return 'the email to QuickBooks didn’t go';
+  }
+  const qbTrying = r => isPhotoRc(r) && !notInQb(r) && !notForQb(r) && !isAside(r) && !!r.qbForward &&
+    !r.qbForward.ok && !r.qbForward.stuck && (!r.qbForward.held || !toSortNow(r)) && !waitsForPersonal(r) &&
+    String(r.createdAt || '') >= QB_SWEEP_FROM;
+  function notInQbHtml() {
+    if (!sorts()) return '';
+    const all = allReceipts();
+    const list = all.filter(r => notInQb(r)).sort(byNewest);
+    const trying = all.filter(qbTrying).length;
+    if (!list.length && !trying) {
+      // Nothing stuck: said so, so an empty box never reads as "never checked".
+      const since = Date.now() - 30 * 864e5;
+      const went = all.filter(r => isPhotoRc(r) && r.qbForward && r.qbForward.ok && Date.parse(r.qbForward.at || '') >= since).length;
+      return went ? '<div class="rc-qb-allok">✓ Every receipt photo sent in has gone to QuickBooks — ' + went + ' in the last 30 days</div>' : '';
+    }
+    return '<div class="rc-notinqb" id="rcNotInQb"><div class="rc-notinqb-head"><b>⚠️ Not in QuickBooks yet</b>' +
+        (list.length ? ' — ' + list.length : '') + '</div>' +
+      (list.length ? '<p class="hint">Receipt photos that didn’t get to QuickBooks by themselves, each with why.</p>' +
+        list.map(notInQbRow).join('') : '') +
+      (trying ? '<p class="muted">' + (list.length ? trying + ' more' : trying) + ' on ' + (trying === 1 ? 'its' : 'their') +
+        ' way by ' + (trying === 1 ? 'itself' : 'themselves') + ' — Job Hub keeps trying for about 5 hours before one shows here.</p>' : '') +
+    '</div>';
+  }
+  function notInQbRow(r) {
+    const rid = safeId(r.id), q = r.qbForward || {}, held = notInQb(r) === 'held', old = notInQb(r) === 'old';
+    const who = r.addedByName ? 'from ' + esc(r.addedByName) + ' · ' : '';
+    return '<div class="rc-nq-row">' +
+      '<div class="rc-nq-top"><b>' + esc(r.vendor || (r.unread ? 'Receipt photo, not read yet' : 'Receipt')) + '</b>' +
+        '<span class="muted"> · ' + who + fmtDateMD(r.date) + (r.totalCents ? ' · ' + money(r.totalCents) : '') + '</span></div>' +
+      '<div class="rc-nq-why">' + (held ? (r.unread && r.unread.kind === 'unread' ? esc(q.error || 'Claude couldn’t read it') + ' — held until you say, in case it’s personal'
+            : 'Claude says: ' + esc((r.unread && r.unread.why) || q.error || 'it may not be a receipt') + ' — held until you say')
+        : old ? 'Job Hub never sent this one (it came in before Dec 15). Unless you entered it in QuickBooks yourself, send it.'
+        : '<span title="' + esc(q.error || '') + '">Job Hub tried for about 5 hours: ' + esc(plainQbWhy(q.error)) + '</span>') + '</div>' +
+      '<div class="rc-nq-btns">' +
+        (r.photoPath ? '<button class="btn btn-sm" onclick="rcViewPhoto(\'' + rid + '\')">🖼 Photo</button>' : '') +
+        (held ? '<button class="btn btn-sm" onclick="rcQbAnyway(\'' + rid + '\')">📤 It’s a business receipt — send it</button>' +
+            (window.YDAuth && YDAuth.isOwner ? '<button class="btn btn-sm" onclick="rcNqPersonal(\'' + rid + '\')">👤 Personal — don’t send</button>' : '') +
+            '<button class="btn btn-sm" onclick="rcNotReceipt(\'' + rid + '\')">🚫 Not a receipt</button>'
+          : (r.photoPath ? '<button class="btn btn-sm" onclick="rcToQb(\'' + rid + '\')">' + (old ? '📤 Send it' : '📤 Try again') + '</button>' : '') +
+            '<button class="btn btn-sm" onclick="rcQbByHand(\'' + rid + '\')">✓ I put it in QuickBooks myself</button>') +
+        (r.unread ? '<button class="btn btn-sm" onclick="rcReadPhoto(\'' + rid + '\')"' + (readingPhoto[rid] ? ' disabled' : '') + '>' +
+          (readingPhoto[rid] ? 'Reading…' : '📖 Read it again') + '</button>' : '') +
+      '</div></div>';
+  }
+  // A held photo that is his own: filed under Personal, never sent.
+  window.rcNqPersonal = function (rid) {
+    const r = receipts[rid];
+    if (!r || !(window.YDAuth && YDAuth.isOwner)) return;
+    assignElsewhere(rid, r, 'personal', { name: DEST_NAME.personal || 'Personal' });
+  };
+  // The count for Home and the push's tap (home.js, app.js).
+  window.rcOpenNotInQb = function () {
+    if (typeof switchTab === 'function') switchTab('receipts');
+    setTimeout(() => {
+      const box = el('rcNotInQb');
+      if (box) { box.scrollIntoView({ behavior: 'smooth', block: 'start' }); box.classList.add('flash'); setTimeout(() => box.classList.remove('flash'), 1600); }
+    }, 250);
+  };
+
+  // ------------------------------------------- the end of a season
+  //
+  // Jonah, 15 Dec 2026: "at the end of each season once we verify every
+  // receipt ive uploaded to the hub made it to quickbooks we can delete them
+  // off the job hub storage." The owner's: a year's photos, QuickBooks asked
+  // which it has on an entered expense (receiptphotos.qb_check), and only
+  // those deleted (the receipt and its lines stay). Personal photos never go
+  // to QuickBooks: kept for his yearly look at spending, deleted apart.
+  let seasonYear = String(new Date().getFullYear());
+  let seasonBusy = '';
+  function seasonPhotos() {
+    return allReceipts().filter(r => isPhotoRc(r) && String(r.date || '').slice(0, 4) === seasonYear);
+  }
+  function seasonHtml() {
+    if (!(window.YDAuth && window.YDAuth.isOwner)) return '';
+    const all = allReceipts().filter(isPhotoRc);
+    if (!all.length) return '';
+    const years = Array.from(new Set(all.map(r => String(r.date || '').slice(0, 4)).filter(y => /^\d{4}$/.test(y)))).sort().reverse();
+    if (years.indexOf(seasonYear) === -1 && years.length) seasonYear = years[0];
+    const ph = seasonPhotos();
+    const kept = ph.filter(r => r.photoPath);
+    const personal = kept.filter(r => notForQb(r) && !notReceiptNow(r) && stageOf(r).id !== 'topay');
+    const biz = kept.filter(r => personal.indexOf(r) === -1 && !notReceiptNow(r));
+    // QuickBooks itself has it on an entered expense: only those are cleared.
+    // One he said he put in himself is kept -- QuickBooks can't confirm it,
+    // and the photo may be the only copy (receiptphotos.delete_photos).
+    const inBooks = biz.filter(r => r.qbHas && r.qbHas.entityId);
+    const byHand = biz.filter(r => inBooks.indexOf(r) === -1 && r.qbForward && r.qbForward.byHand);
+    const rest = biz.filter(r => inBooks.indexOf(r) === -1 && byHand.indexOf(r) === -1);
+    const review = rest.filter(r => r.qbHas && r.qbHas.found);
+    const missing = rest.filter(r => r.qbHas && !r.qbHas.found);
+    // Sent in since the last check (or never checked): not counted as missing.
+    const unchecked = rest.filter(r => !r.qbHas);
+    const checked = biz.map(r => (r.qbHas && r.qbHas.at) || '').filter(Boolean).sort().pop() || '';
+    const gone = ph.filter(r => !r.photoPath && r.photoGone).length;
+    const list = (rows, title) => rows.length ? '<details class="rc-season-list"><summary>' + title + ' (' + rows.length + ')</summary>' +
+      rows.sort(byNewest).map(r => '<div class="rc-season-row"><span>' + esc(r.vendor || 'Receipt photo') + '</span><span class="muted">' +
+        fmtDateMD(r.date) + (r.totalCents ? ' · ' + money(r.totalCents) : '') + '</span>' +
+        (r.photoPath ? '<button class="btn btn-sm" onclick="rcViewPhoto(\'' + safeId(r.id) + '\')">🖼</button>' : '') + '</div>').join('') +
+      '</details>' : '';
+    return '<div class="rc-season"><div class="rc-season-head"><b>🧹 Season cleanup — receipt photos</b>' +
+        '<span class="rc-season-years">' + years.map(y => '<button class="rc-dest-chip' + (y === seasonYear ? ' on' : '') +
+          '" onclick="rcSeasonYear(\'' + y + '\')">' + y + '</button>').join('') + '</span></div>' +
+      '<p class="hint">Photos stay in Job Hub until QuickBooks has each one on an entered expense; then they can be cleared ' +
+        'to free up space. The receipt and its lines stay either way.</p>' +
+      '<div class="rc-season-sum">' + kept.length + ' photo' + (kept.length === 1 ? '' : 's') + ' kept for ' + seasonYear +
+        (gone ? ' · ' + gone + ' already cleared' : '') + '<br>' +
+        (checked ? '✓ ' + inBooks.length + ' in QuickBooks’ books · ' + review.length + ' waiting in its For review · ' +
+          missing.length + ' not found <span class="muted">(checked ' + esc(fmtDateMD(checked.slice(0, 10))) + ')</span>' +
+          (unchecked.length ? ' · ' + unchecked.length + ' not checked yet' : '')
+          : 'QuickBooks not asked yet') +
+        (byHand.length ? '<br>' + byHand.length + ' you said you put in QuickBooks yourself — kept, as QuickBooks can’t confirm them' : '') +
+        (personal.length ? '<br>👤 ' + personal.length + ' personal (never sent to QuickBooks — kept for your yearly look at spending)' : '') +
+      '</div>' +
+      list(missing, 'Not found in QuickBooks’ books — maybe not accepted from For review yet') +
+      list(review, 'Waiting in QuickBooks’ For review — accept them there, then check again') +
+      list(personal, 'Personal photos') +
+      '<div class="rc-season-btns">' +
+        '<button class="btn btn-sm" onclick="rcSeasonCheck()"' + (seasonBusy ? ' disabled' : '') + '>' +
+          (seasonBusy === 'check' ? 'Asking QuickBooks…' : '1. 🔍 Check QuickBooks') + '</button>' +
+        (inBooks.length ? '<button class="btn btn-sm btn-danger" onclick="rcSeasonDelete(false)"' + (seasonBusy ? ' disabled' : '') + '>' +
+          (seasonBusy === 'delete' ? 'Clearing…' : '2. 🧹 Clear the ' + inBooks.length + ' photo' + (inBooks.length === 1 ? '' : 's') +
+          ' QuickBooks has') + '</button>' : '') +
+        (personal.length ? '<button class="btn btn-sm" onclick="rcSeasonDelete(true)"' + (seasonBusy ? ' disabled' : '') + '>' +
+          '3. 🧹 Clear the ' + personal.length + ' personal photo' + (personal.length === 1 ? '' : 's') + ' (after your yearly look)</button>' : '') +
+      '</div></div>';
+  }
+  window.rcSeasonYear = function (y) { seasonYear = String(y); redraw(true); };
+  window.rcSeasonCheck = async function () {
+    if (!(window.YDAuth && window.YDAuth.isOwner) || seasonBusy || !window.YDClaude) return;
+    seasonBusy = 'check'; redraw(true);
+    try {
+      const r = await window.YDClaude.post('/receipts/qb-photos-check', { year: seasonYear });
+      showToast('QuickBooks has ' + (r.inBooks || 0) + ' of ' + ((r.photos || 0) - (r.personal || 0)) + ' on entered expenses · ' +
+        (r.forReview || 0) + ' in For review · ' + (r.notFound || 0) + ' not found', 8000);
+    } catch (e) {
+      showToast('QuickBooks couldn’t be asked: ' + String((e && e.message) || e).slice(0, 120), 7000);
+    }
+    seasonBusy = ''; redraw(true);
+  };
+  window.rcSeasonDelete = async function (personal) {
+    if (!(window.YDAuth && window.YDAuth.isOwner) || seasonBusy || !window.YDClaude) return;
+    const kept = seasonPhotos().filter(r => r.photoPath && !notReceiptNow(r));
+    const rows = personal ? kept.filter(r => notForQb(r) && stageOf(r).id !== 'topay')
+      : kept.filter(r => r.qbHas && r.qbHas.entityId && !notForQb(r));
+    if (!rows.length) return;
+    const ok = await ydConfirm(personal
+      ? 'These were never sent to QuickBooks. Only clear them once you’ve done your yearly look at spending. The receipts and their lines stay in Job Hub; the pictures can’t be brought back.'
+      : 'QuickBooks has each of these photos on an entered expense. The receipts and their lines stay in Job Hub; the pictures here can’t be brought back.',
+      { title: 'Clear ' + rows.length + (personal ? ' personal' : '') + ' receipt photo' + (rows.length === 1 ? '' : 's') + ' from ' + seasonYear + '?',
+        ok: 'Clear them', danger: true });
+    if (!ok) return;
+    seasonBusy = 'delete'; redraw(true);
+    try {
+      const r = await window.YDClaude.post('/receipts/photos-delete', { ids: rows.map(x => x.id), personal: !!personal });
+      showToast('🧹 ' + (r.deleted || 0) + ' photo' + (r.deleted === 1 ? '' : 's') + ' cleared' + (r.left ? ' · ' + r.left + ' left as they were' : ''), 7000);
+    } catch (e) {
+      showToast('Not cleared: ' + String((e && e.message) || e).slice(0, 120), 7000);
+    }
+    seasonBusy = ''; redraw(true);
   };
   // Where the photos go: QuickBooks' receipt address (Settings → receipts in
   // QuickBooks, or the Intuit Assist "+expenses" address). Owner only.
@@ -2629,9 +2917,9 @@
         (checking ? 'Checking email…' : '📧 Check email now') + '</button>' : '') + stateHtml() + qbAddressHtml() +
       notesBarHtml();
     el('rcList').innerHTML = !loaded ? '<p class="empty-msg">Loading receipts…</p>'
-      : odoHtml() + (open.length ? open.map(r => cardHtml(r, jobs)).join('')
+      : notInQbHtml() + odoHtml() + (open.length ? open.map(r => cardHtml(r, jobs)).join('')
         : '<p class="empty-msg">Nothing ' + (old.length ? 'new ' : '') + 'to sort. Receipts that arrive by email show up here by themselves.</p>') +
-        pulledHtml(old, jobs) +
+        pulledHtml(old, jobs) + seasonHtml() +
         '<datalist id="rcWhyIdeas">' + WHY_IDEAS.map(w => '<option value="' + esc(w) + '">').join('') + '</datalist>';
     renderHistory();
   }
@@ -2990,6 +3278,8 @@
     // Vehicle receipts still without the odometer: how many (Home), and a
     // receipt's vehicle lines missing it (the truck's page, equipment.js).
     odometerNeeded: () => (sorts() ? odoItems().length : 0),
+    // Receipt photos that didn't reach QuickBooks by themselves (Home).
+    notInQb: () => (sorts() ? allReceipts().filter(r => notInQb(r)).length : 0),
     odometerMissing: r => odoMissing(r),
     // A receipt's tags by name, for the app's search (search.js).
     tagNames: tagNames,
@@ -3214,8 +3504,16 @@
       j.parts.map((p, i) => '<span>' + esc(p) + (i < j.parts.length - 1 ? ' ·' : '') + '</span>').join(' ') + '</span>' : '');
     const jobBtn = j => tap('\'job\',\'' + safeId(j.id) + '\'', esc(j.name) + partsHtml(j) +
       (j.what ? '<span class="rc-for-sub">' + esc(j.what) + '</span>' : ''), j.id === cur ? 'on' : '');
+    const curTo = changing && rq[changing] ? rq[changing].forTo || '' : null;
     body.innerHTML =
       '<p class="rc-for-lead">' + (changing ? 'Where does this receipt go?' : 'Pick where it goes, then take the photo.') + '</p>' +
+      // The quickest: no picking at all (Jonah, 15 Dec 2026: "i want the
+      // photos to be really quick for uploading, i want you to do most of the
+      // sorting for me"). Job Hub files it where the receipt says plainly,
+      // else it waits to sort with its best guess (receipts.py from_photo).
+      '<div class="rc-for-grid">' + tap('\'claude\',\'\'', '📷 Just take it — Job Hub sorts it' +
+        '<span class="rc-for-sub">' + (sees() ? 'Job Hub sorts it; you’re only asked when it can’t tell'
+          : 'Jonah sorts what Job Hub can’t') + '</span>', 'rc-for-quick' + (curTo === '' && rq[changing].how === 'claude' ? ' on' : '')) + '</div>' +
       (all.length > 8 ? '<input type="search" id="rcForFind" class="rc-for-find" placeholder="Find a job…" autocomplete="off" value="' +
         esc(pickSearch) + '" oninput="rcForFind(this.value)">' : '') +
       '<div class="rc-for-h">A job</div>' +
@@ -3225,8 +3523,19 @@
         '<div class="rc-for-grid">' + done.map(jobBtn).join('') + '</div></details>' : '') +
       '<div class="rc-for-h">Not for a job</div>' +
       '<div class="rc-for-grid">' +
-        tap('\'vehicles\',\'\'', '🚚 A vehicle or fuel') + tap('\'shop\',\'\'', '🏠 The shop') + tap('\'office\',\'\'', '🗂 The office') +
+        tap('\'vehicles\',\'\'', '🚚 A vehicle, machine or fuel') +
+        forPlaces().map(p => tap('\'' + p.id + '\',\'\'', esc(p.chip), curTo === p.id ? 'on' : '')).join('') +
       '</div>';
+  }
+  // Every place a receipt is filed, for whoever sorts receipts (Jonah, 15 Dec
+  // 2026: "i need to be able to select equipment, or any of the other
+  // options"); the crew, what they buy for: the shop, the office, a
+  // machine's upkeep, snow, the crew's food. Personal is his alone.
+  const CREW_PLACES = ['shop', 'office', 'upkeep', 'snow', 'amenity'];
+  function forPlaces() {
+    const owner = !!(window.YDAuth && window.YDAuth.isOwner);
+    return PLACE_LIST.filter(p => p.id !== 'job' && p.id !== 'vehicle' &&
+      (p.id === 'personal' ? owner : sorts() || CREW_PLACES.indexOf(p.id) !== -1));
   }
   window.rcForFind = function (text) {
     pickSearch = String(text || '');
@@ -3249,8 +3558,12 @@
       const v = vehicles().find(x => x.id === id);
       f = { forTo: 'vehicle', equipmentId: v ? v.id : '', how: 'picked', forName: v ? v.name : 'a vehicle' };
       if (v && milesVehicle(v.id)) { odoFor = f; drawFor(); return; }
+    } else if (to === 'claude') {
+      f = { forTo: '', how: 'claude', forName: 'Job Hub to sort' };
     } else if (to === 'shop' || to === 'office') {
       f = { forTo: to, how: 'picked', forName: to === 'shop' ? 'the shop' : 'the office' };
+    } else if (forPlaces().some(p => p.id === to)) {
+      f = { forTo: to, how: 'picked', forName: DEST_NAME[to] };
     } else return;
     forPicked(f);
   };
@@ -3272,7 +3585,7 @@
     if (changing && rq[changing]) {
       const it = rq[changing];
       changing = null;
-      Object.assign(it, { forTo: '', jobId: '', equipmentId: '', odometer: null }, f, { holdUntil: 0 });
+      Object.assign(it, { forTo: '', jobId: '', equipmentId: '', odometer: null, how: '' }, f, { holdUntil: 0 });
       rqKeep(it);
       showToast('🧾 Receipt for ' + f.forName);
       sendQueued();
@@ -3330,9 +3643,14 @@
     }));
   }
   // Only what is kept is kept: the state words are this visit's.
+  // keep / refused / lastError / nextAt: the photo is to be KEPT unread on
+  // the server (Claude turned it away, or couldn't read it after its tries),
+  // why, and when the next try goes by itself (RETRY_MS).
   const rqKeep = it => rqTx('readwrite', s => s.put({ id: it.id, by: it.by, mediaType: it.mediaType, data: it.data,
     jobId: it.jobId || '', forTo: it.forTo || '', equipmentId: it.equipmentId || '', how: it.how || '', forName: it.forName || '',
-    odometer: it.odometer != null ? it.odometer : null, holdUntil: it.holdUntil || 0, at: it.at, tries: it.tries || 0, failed: it.state === 'failed' ? it.error || 'Not read' : '' }))
+    odometer: it.odometer != null ? it.odometer : null, holdUntil: it.holdUntil || 0, at: it.at, tries: it.tries || 0,
+    keep: !!it.keep, refused: it.refused || '', lastError: it.lastError || '', nextAt: it.nextAt || 0,
+    failed: it.state === 'failed' ? it.error || 'Not read' : '' }))
     .catch(e => console.warn('[receipts] photo kept in memory only:', e));
   const rqDrop = id => rqTx('readwrite', s => s.delete(id)).catch(() => {});
   const rqLoad = () => rqTx('readonly', s => s.getAll()).catch(() => []);
@@ -3360,14 +3678,34 @@
     drawSendBar();
     sendQueued();
   }
-  // A held photo goes when its moment is up.
+  // A held photo goes when its moment is up; one Claude couldn't read goes
+  // again when its next try is due (RETRY_MS).
   let holdTimer = null;
   function wakeForHeld() {
     clearTimeout(holdTimer);
-    const next = mineWaiting().filter(x => x.holdUntil > Date.now()).map(x => x.holdUntil).sort((a, b) => a - b)[0];
-    if (next) holdTimer = setTimeout(() => sendQueued(), next - Date.now() + 50);
+    const now = Date.now();
+    const next = mineWaiting().map(x => Math.max(x.holdUntil || 0, x.nextAt || 0)).filter(t => t > now).sort((a, b) => a - b)[0];
+    if (next) holdTimer = setTimeout(() => sendQueued(), Math.min(next - now + 50, 2147483000));
   }
   const held = it => (it.holdUntil || 0) > Date.now();
+  const later = it => (it.nextAt || 0) > Date.now();
+
+  // Jonah, 15 Dec 2026: "there should be automatic retry for phone uploads
+  // and if they dont work after the retry they go to a folder for me to see
+  // why they arent sending i need to make sure 100% of the receipts i upload
+  // make it to quickbooks". A photo the server reached but Claude could not
+  // read (busy, a bad moment, the day's limit) is tried again by itself this
+  // long after each try, while the app is open (and whenever it comes back on
+  // screen); after the last, the photo is KEPT on the server unread
+  // (receiptphotos.py keep_unread): it goes to QuickBooks as it is and Claude
+  // reads it again later. One Claude turned away for good -- not a receipt,
+  // $0, a payment to a person -- is kept at once, held for Jonah to say.
+  // A photo Claude read but couldn't make out is kept at once (no point
+  // paying to read the same picture again straight away).
+  const RETRY_MS = [60 * 1000, 5 * 60 * 1000, 15 * 60 * 1000];
+  // Kept, but the server could not be reached right: tried again this often.
+  const KEEP_AGAIN_MS = 5 * 60 * 1000;
+  const TURNED_AWAY = ['notReceipt', 'zero', 'person'];
 
   // Each of this person's waiting photos, one after another. `again`: the
   // ones the server turned down are tried too (the person asked).
@@ -3380,33 +3718,60 @@
       // One at a time, each once a run -- including one photographed while
       // the one before it was still on its way.
       for (;;) {
-        const it = mineWaiting().find(x => !tried.has(x.id) && !held(x) && (x.state !== 'failed' || again));
+        const it = mineWaiting().find(x => !tried.has(x.id) && !held(x) && (x.state !== 'failed' || again) && (again || !later(x)));
         if (!it) break;
         tried.add(it.id);
         if (navigator.onLine === false || !window.YDClaude) { it.state = 'waiting'; continue; }
         it.state = 'sending'; it.error = '';
+        if (again) it.nextAt = 0;
         drawSendBar();
-        try {
-          const r = await window.YDClaude.post('/receipts/photo', { mediaType: it.mediaType, data: it.data,
-            jobId: it.jobId || '', forTo: it.forTo || '', equipmentId: it.equipmentId || '', how: it.how || '',
-            odometer: it.forTo === 'vehicle' && it.odometer != null ? it.odometer : null });
-          delete rq[it.id];
-          rqDrop(it.id);
-          showToast(photoSaid(r, it), 6000);
-        } catch (e) {
-          const msg = String((e && e.message) || e || '');
-          it.tries = (it.tries || 0) + 1;
-          // No signal (or the sign-in could not be checked without it):
-          // waits, and goes by itself. Anything else the server said is
-          // kept to show, and waits for a tap.
-          // "Could not confirm your sign-in" is claude.js saying the sign-in
-          // could not be checked -- on one bar of signal, where the phone
-          // still says it is online. It used to wait for a tap instead.
-          const offline = navigator.onLine === false || /no connection|network|failed to fetch|load failed|could not confirm your sign-in/i.test(msg) ||
-            (e && /network/.test(String(e.code || '')));
-          it.state = offline ? 'waiting' : 'failed';
-          it.error = offline ? '' : msg.slice(0, 200);
-          rqKeep(it);
+        for (let step = 0; step < 2; step++) {
+          try {
+            const body = { mediaType: it.mediaType, data: it.data,
+              jobId: it.jobId || '', forTo: it.forTo || '', equipmentId: it.equipmentId || '', how: it.how || '',
+              odometer: it.forTo === 'vehicle' && it.odometer != null ? it.odometer : null };
+            if (it.keep) Object.assign(body, { keep: true, refused: it.refused || '', why: it.lastError || '' });
+            const r = await window.YDClaude.post('/receipts/photo', body);
+            delete rq[it.id];
+            rqDrop(it.id);
+            showToast(photoSaid(r, it), 6000);
+          } catch (e) {
+            const msg = String((e && e.message) || e || '');
+            const p = (e && e.payload) || {};
+            // No signal (or the sign-in could not be checked without it):
+            // waits, and goes by itself.
+            // "Could not confirm your sign-in" is claude.js saying the sign-in
+            // could not be checked -- on one bar of signal, where the phone
+            // still says it is online. It used to wait for a tap instead.
+            const offline = navigator.onLine === false || /no connection|network|failed to fetch|load failed|could not confirm your sign-in/i.test(msg) ||
+              (e && /network/.test(String(e.code || '')));
+            if (offline) { it.state = 'waiting'; it.error = ''; }
+            else if (p.refused === 'badPhoto' || (it.keep && e && e.status >= 400 && e.status < 500 && e.status !== 429)) {
+              // Not a photo the server can take at all, or keeping it was
+              // refused: shown, with Try again and Throw away.
+              it.state = 'failed'; it.error = msg.slice(0, 200);
+            } else if (it.keep) {
+              // Keeping it failed this time (the server busy): again shortly.
+              it.state = 'waiting'; it.error = ''; it.nextAt = Date.now() + KEEP_AGAIN_MS;
+            } else {
+              it.tries = (it.tries || 0) + 1;
+              it.lastError = msg.slice(0, 200);
+              // Read but not made out (400, no reason to refuse it): the
+              // same photo would read the same way again, so it is kept now
+              // and Claude tries later on its own -- no reads paid for here.
+              const unreadable = e && e.status === 400 && !p.refused;
+              if (TURNED_AWAY.indexOf(p.refused) !== -1 || unreadable || it.tries > RETRY_MS.length) {
+                // Turned away for good, or out of tries: kept unread now.
+                it.keep = true; it.refused = TURNED_AWAY.indexOf(p.refused) !== -1 ? p.refused : '';
+                it.nextAt = 0; it.state = 'sending';
+                rqKeep(it);
+                continue;
+              }
+              it.state = 'waiting'; it.error = ''; it.nextAt = Date.now() + RETRY_MS[it.tries - 1];
+            }
+            rqKeep(it);
+          }
+          break;
         }
       }
     } finally {
@@ -3425,7 +3790,18 @@
   // What the server did with it, for the person who sent it: on its job by
   // itself, or waiting for Jonah, and why.
   function photoSaid(r, it) {
+    // Kept unread (Claude couldn't read it, or turned it away).
+    if (r.what === 'already' || (r.what === 'kept' && r.already)) return '🧾 Already in — this photo was sent before';
+    if (r.what === 'kept') {
+      if (!sees()) return '🧾 Receipt saved — Jonah will check it';
+      if (r.held) return '🧾 Receipt photo saved — Claude says it isn’t a receipt, so it waits under Not in QuickBooks yet for you to say';
+      return '🧾 Receipt photo saved — Claude couldn’t read it yet and reads it again by itself; ' +
+        (r.sent ? 'it went to QuickBooks as it is' : r.to === 'personal' ? 'Personal, so not sent to QuickBooks'
+          : 'it goes to QuickBooks once it’s read (so nothing personal goes)');
+    }
     const what = '🧾 ' + (r.vendor || 'Receipt') + ' ' + money(r.totalCents);
+    if (r.filed) return what + ' — filed under ' + r.filed + ' by itself';
+    if (r.to === 'personal' && r.auto === 'ready') return what + ' — filed under Personal (not sent to QuickBooks)';
     if (r.what === 'added to') return what + ' — matched a receipt already there';
     if (r.what === 'to pay') return what + ' — matched a bill not paid yet (Receipts → Invoices to pay)';
     if (r.what === 'not a receipt') return what + ' — matched one marked not a receipt';
@@ -3464,9 +3840,13 @@
       bar.hidden = false;
       return;
     }
+    // One Claude couldn't read yet, tried again by itself (RETRY_MS).
+    const again = list.filter(it => it.state === 'waiting' && later(it)).sort((a, b) => a.nextAt - b.nextAt)[0];
+    const mins = again ? Math.max(1, Math.round((again.nextAt - Date.now()) / 60000)) : 0;
     const words = sending ? '🧾 Sending ' + (n === 1 ? 'the receipt' : n + ' receipts') + '…'
       : failed.length ? '🧾 ' + (failed.length === 1 ? 'A receipt was' : failed.length + ' receipts were') + ' not read: ' + failed[0].error
-      : '🧾 ' + (n === 1 ? '1 receipt' : n + ' receipts') + ' waiting for signal — ' + (n === 1 ? 'it sends' : 'they send') + ' by itself';
+      : again ? '🧾 Receipt safe on this phone — sending again by itself in ' + mins + ' min'
+      : '🧾 ' + (n === 1 ? '1 receipt' : n + ' receipts') + ' safe on this phone, waiting for signal — ' + (n === 1 ? 'it sends' : 'they send') + ' by itself';
     const html = '<span class="rc-sendbar-t">' + esc(words) + '</span>' +
       (sending ? '' : '<button class="btn btn-sm" onclick="rcSendAgain()">Try again</button>') +
       // Waiting for signal: where it goes can still be changed.
@@ -3497,6 +3877,9 @@
     (items || []).forEach(x => {
       if (!x || !x.id || rq[x.id]) return;
       rq[x.id] = Object.assign({}, x, { state: x.failed ? 'failed' : 'waiting', error: x.failed || '' });
+      // Coming back to the app is a moment to try: a try that was waiting
+      // for its minutes goes now.
+      if (!x.failed) rq[x.id].nextAt = 0;
     });
     drawSendBar();
     sendQueued();
@@ -3509,5 +3892,11 @@
     else { rqLoadedFor = null; drawSendBar(); }
   });
   window.addEventListener('online', () => sendQueued());
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) sendQueued(); });
+  // Back on screen: a photo waiting out its minutes before another try goes
+  // now (the phone may have slept through the timer).
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    mineWaiting().forEach(x => { if (x.state === 'waiting') x.nextAt = 0; });
+    sendQueued();
+  });
 })();

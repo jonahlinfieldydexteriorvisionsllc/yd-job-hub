@@ -481,7 +481,7 @@ def _digest(request, path, headers):
             return (json.dumps({"error": "not allowed"}), 403, json_headers)
         try:
             import reminders
-            return (json.dumps({"sent": reminders.run()}), 200, json_headers)
+            return (json.dumps({"sent": reminders.run(client_fn=_claude)}), 200, json_headers)
         except Exception as e:                          # noqa: BLE001
             print("reminders run failed:", e)
             return (json.dumps({"error": str(e)}), 500, json_headers)
@@ -937,6 +937,23 @@ def _receipts(request, path, headers):
         # (_sent_for): it must exist, else the receipt waits for Jonah.
         if origin_blocked(request):
             return (json.dumps({"error": "origin not allowed"}), 403, json_headers)
+        body = request.get_json(silent=True) or {}
+        # A photo the phone could not get read after its tries, or Claude
+        # turned away: KEPT, unread, so it is never lost (receiptphotos.py).
+        # No Claude call, so none of the Claude limits below.
+        if body.get("keep"):
+            try:
+                uid, user = _member(request)
+            except PermissionError as e:
+                return (json.dumps({"error": str(e)}), 401, json_headers)
+            import receiptphotos
+            try:
+                out = receiptphotos.keep_unread(_db, body, uid, user.get("name") or user.get("email") or "someone",
+                                                user.get("role") == "owner")
+            except Exception as e:                  # noqa: BLE001
+                print("receipt photo not kept:", e)
+                return (json.dumps({"error": "The photo couldn't be kept. Try again."}), 502, json_headers)
+            return (json.dumps(out), 400 if out.get("error") else 200, json_headers)
         try:
             uid, user = _member(request)
             # The spending limit first: a photo refused for it must not use up
@@ -953,8 +970,9 @@ def _receipts(request, path, headers):
         except RuntimeError as e:
             return (json.dumps({"error": str(e)}), 429, json_headers)
         try:
-            result, usage = receipts.from_photo(_claude(), request.get_json(silent=True) or {}, uid,
-                                                user.get("name") or user.get("email") or "someone")
+            result, usage = receipts.from_photo(_claude(), body, uid,
+                                                user.get("name") or user.get("email") or "someone",
+                                                user.get("role") == "owner")
         except anthropic.RateLimitError:
             return (json.dumps({"error": "Claude is busy — try again shortly"}), 429, json_headers)
         except Exception as e:                      # noqa: BLE001
@@ -1018,19 +1036,85 @@ def _receipts(request, path, headers):
         if origin_blocked(request):
             return (json.dumps({"error": "origin not allowed"}), 403, json_headers)
         try:
-            _caller(request, "jobs", "change")
+            send_uid = _caller(request, "jobs", "change")
         except PermissionError as e:
             return (json.dumps({"error": str(e)}), 401, json_headers)
-        rid = str((request.get_json(silent=True) or {}).get("id") or "").strip()
+        body = request.get_json(silent=True) or {}
+        rid = str(body.get("id") or "").strip()
         if not rid or not _db.collection("receipts").document(rid).get().exists:
             return (json.dumps({"error": "Which receipt?"}), 400, json_headers)
         r = _db.collection("receipts").document(rid).get().to_dict() or {}
+        how = str(body.get("how") or "")
+        # From "Not in QuickBooks yet": he put it in QuickBooks himself, or a
+        # photo Claude turned away is a receipt after all (receiptphotos.mark).
+        if how in ("byHand", "anyway"):
+            import receiptphotos
+            out = receiptphotos.mark(_db, rid, how, send_uid)
+            if out.get("error"):
+                return (json.dumps(out), 400 if how == "byHand" else 502, json_headers)
+            return (json.dumps(out), 200 if out.get("ok") else 502, json_headers)
         # A photo goes as its picture; a receipt from email as that email.
+        # Never twice, never a Personal one (receiptphotos.should_send).
         if r.get("photoPath") or r.get("source") == "photo":
-            out = receipts.forward_to_qb(_db, rid)
+            if (r.get("qbForward") or {}).get("ok"):
+                return (json.dumps(dict(r["qbForward"], already=True)), 200, json_headers)
+            if receipts._not_for_qb(r):
+                return (json.dumps({"error": "It's filed as Personal (or isn't a receipt) — never sent to QuickBooks"}),
+                        400, json_headers)
+            out = receipts.forward_to_qb(_db, rid, by_hand=True)
         else:
             out = receipts.forward_one(_db, rid)
         return (json.dumps(out), 200 if out.get("ok") else 502, json_headers)
+    elif path == "/receipts/read-photo":
+        # "📖 Read it again" on a receipt photo kept unread
+        # (receiptphotos.read_kept): one Claude read, inside the day's limits.
+        if origin_blocked(request):
+            return (json.dumps({"error": "origin not allowed"}), 403, json_headers)
+        try:
+            uid = _caller(request, "jobs", "change")
+            day = _check_and_count_usage(uid)
+        except PermissionError as e:
+            return (json.dumps({"error": str(e)}), 401, json_headers)
+        except RuntimeError as e:
+            return (json.dumps({"error": str(e)}), 429, json_headers)
+        rid = str((request.get_json(silent=True) or {}).get("id") or "").strip()
+        if not re.match(r"^rc[a-z0-9]{6,40}$", rid):
+            return (json.dumps({"error": "Which receipt?"}), 400, json_headers)
+        import receiptphotos
+        try:
+            out, usage = receiptphotos.read_kept(_claude(), _db, rid)
+        except anthropic.RateLimitError:
+            return (json.dumps({"error": "Claude is busy — try again shortly"}), 429, json_headers)
+        except Exception as e:                      # noqa: BLE001
+            print("receipt photo read again failed:", e)
+            return (json.dumps({"error": "The photo could not be read. Try again."}), 502, json_headers)
+        if usage is not None:
+            _record_spend(day, "receiptphoto", usage, receipts.MODEL)
+        return (json.dumps(out), 400 if out.get("error") else 200, json_headers)
+    elif path in ("/receipts/qb-photos-check", "/receipts/photos-delete"):
+        # The end of a season (Receipts → Season cleanup): which photos
+        # QuickBooks has, then those photos deleted from Job Hub's storage --
+        # the owner's alone (receiptphotos.qb_check, delete_photos).
+        if origin_blocked(request):
+            return (json.dumps({"error": "origin not allowed"}), 403, json_headers)
+        try:
+            uid = _caller(request)
+        except PermissionError as e:
+            return (json.dumps({"error": str(e)}), 401, json_headers)
+        body = request.get_json(silent=True) or {}
+        import receiptphotos
+        try:
+            if path == "/receipts/qb-photos-check":
+                year = str(body.get("year") or "").strip()
+                out = receiptphotos.qb_check(_db, year if re.match(r"^\d{4}$", year) else None)
+            else:
+                out = receiptphotos.delete_photos(_db, body.get("ids") or [], uid, bool(body.get("personal")))
+        except PermissionError as e:                # quickbooks.ReconnectNeeded
+            return (json.dumps({"error": str(e), "reconnect": True}), 401, json_headers)
+        except Exception as e:                      # noqa: BLE001
+            print("receipt photos season step failed:", e)
+            return (json.dumps({"error": "QuickBooks couldn't be asked just now. Try again."}), 502, json_headers)
+        return (json.dumps(out), 200, json_headers)
     elif path == "/receipts/qb-forward-recent":
         # "Send the ones from the last 14 days now" (Receipts tab): the email
         # receipts not yet sent to QuickBooks. The owner's alone -- it sends
