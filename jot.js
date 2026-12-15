@@ -392,7 +392,7 @@
       const learned = w && w.p >= OFFER_SURE && w.like >= 1 ? planFor(w.to, info, text) : null;
       if (learned) {
         learned.why = 'learned'; learned.times = w.like;
-        if (w.p >= AUTO_SURE && w.like >= AUTO_AFTER && !w.blocked) auto = learned; else offer = learned;
+        if (w.p >= AUTO_SURE && w.like >= AUTO_AFTER && !w.blocked && byThemselves()) auto = learned; else offer = learned;
       } else {
         const s = YDBoards.noteSuggest ? YDBoards.noteSuggest(lines.join('\n')) : null;
         if (s) { offer = boardPlan(s, info); offer.why = 'guess'; }
@@ -539,6 +539,11 @@
   // How many more notes he sorts before Claude files them by itself (0 once
   // it does) -- home.js says so under the notes.
   const trustLeft = () => Math.max(0, TRUST_AFTER - ownSorts(lessons()));
+  // His switch (boards.js, 15 Dec 2026): off, neither Claude nor the word
+  // weighing files a note by itself -- their picks stay one-tap buttons. A
+  // note that names someone still goes on their day: that is the rule he
+  // asked for, not something learned.
+  const byThemselves = () => !(window.YDBoards && YDBoards.notesSortThemselves && !YDBoards.notesSortThemselves());
 
   // The notes Claude has not read (or that changed, or whose ask failed a
   // while ago, or that another device left half-asked) -- never one the
@@ -655,7 +660,7 @@
       }
       const answers = (res && Array.isArray(res.notes)) ? res.notes : [];
       const filed = [];
-      const byItself = trusted(lessons());
+      const byItself = trusted(lessons()) && byThemselves();
       for (const id of mine) {
         const a = answers.find(x => x && x.id === id) || {};
         const k = YDBoards.inbox().find(x => x.id === id);
@@ -770,6 +775,7 @@
   window.YDJot = { read: read, act: act, says: says, sorted: sorted, learnt: learnt, example: example, AUTO_AFTER: AUTO_AFTER,
     askClaude: askClaude, claudePlan: claudePlan, claudeReading: claudeReading, claudeFailed: claudeFailed, recentClaude: recentClaude,
     undoClaude: undoClaude, rightClaude: rightClaude, askAgain: askAgain, noteMark: noteMark, canAsk: canAsk, trustLeft: trustLeft,
+    byThemselves: byThemselves,
     // For checking by hand in the console: what a line reads as.
     _whenOf: whenOf, _wordsOf: wordsOf };
 })();

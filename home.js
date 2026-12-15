@@ -841,9 +841,18 @@
     });
     // Until Claude files notes by itself (jot.js TRUST_AFTER), it says how
     // many more of his sorts that takes -- so he knows it is learning.
-    const left = rows.length && YDJot.canAsk && YDJot.canAsk() && YDJot.trustLeft ? YDJot.trustLeft() : 0;
-    const learning = left ? '<div class="hm-note-why hm-note-learn">🤖 Claude learns from each note you put somewhere. Sort ' + left +
-      ' more and it files the ones it’s sure of by itself.</div>' : '';
+    // His switch (15 Dec 2026, "Turn off Claude learned to do sorting"):
+    // off, it only suggests; on, it says so with a way to turn it off.
+    const asks = !!(YDJot.canAsk && YDJot.canAsk());
+    const selfOn = !(YDJot.byThemselves && !YDJot.byThemselves());
+    const left = rows.length && asks && selfOn && YDJot.trustLeft ? YDJot.trustLeft() : 0;
+    const flip = on => ' <button type="button" class="btn btn-sm hm-note-auto" onclick="homeNotesAuto(' + on + ')">' +
+      (on ? 'Let it file the ones it’s sure of' : 'Turn that off') + '</button>';
+    const learning = !rows.length && !byClaude.length ? '' :
+      !selfOn ? '<div class="hm-note-why hm-note-learn">🤖 Sorting by itself is off: Claude only suggests where a note goes, and nothing moves until you tap.' + flip(true) + '</div>'
+      : left ? '<div class="hm-note-why hm-note-learn">🤖 Claude learns from each note you put somewhere. Sort ' + left +
+        ' more and it files the ones it’s sure of by itself.' + flip(false) + '</div>'
+      : asks ? '<div class="hm-note-why hm-note-learn">🤖 Claude files the notes it’s sure of by itself.' + flip(false) + '</div>' : '';
     return card('notes', '📝 Notes to sort', list.length || '', ['Board', "homeBoard('inbox')"],
       (rows.length ? capped('notes', rows, 6) : '') + learning + claudeSortedHtml(byClaude));
   }
@@ -863,6 +872,16 @@
     return '<div class="hm-csorted"><div class="hm-sub">🤖 Sorted by Claude <span class="hm-n">' + list.length + '</span></div>' +
       capped('csorted', rows, 4) + '</div>';
   }
+  // The switch under the notes: Claude (and notes like ones sorted before)
+  // filed by themselves, or only suggested.
+  window.homeNotesAuto = function (on) {
+    if (!window.YDBoards || !YDBoards.setNotesSortThemselves || !YDBoards.setNotesSortThemselves(!!on)) {
+      showToast('Couldn’t change that just now');
+      return;
+    }
+    showToast(on ? '🤖 Claude files the notes it’s sure of by itself again' : '🤖 Sorting by itself is off — Claude only suggests now');
+    render();
+  };
   // Back in Notes to sort with every board to pick from (the pick teaches).
   window.homeNotePickFor = function (id) {
     sortOpen = typeof id === 'string' && id !== 'yes' ? id : '';

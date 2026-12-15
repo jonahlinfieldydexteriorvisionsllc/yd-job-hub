@@ -1486,6 +1486,20 @@
     write('boards', board.id, { jotLearn: rec, updatedAt: nowIso() }, 'what the notes taught');
     return true;
   }
+  // Whether notes are filed by themselves once Claude or the word weighing
+  // is sure (jot.js). Jonah, 15 Dec 2026: "Turn off Claude learned to do
+  // sorting" -- off, every pick is a one-tap button and nothing moves
+  // without his tap. Kept beside the lessons on his own inbox board (its
+  // own field: the lessons are written whole and would wipe it out). Absent
+  // = on, as it was built.
+  const notesSortThemselves = () => { const b = boards[inboxId()]; return !(b && b.jotAuto === false); };
+  function setNotesSortThemselves(on) {
+    const board = ensureInbox();
+    if (!board) return false;
+    board.jotAuto = on ? true : false;
+    write('boards', board.id, { jotAuto: board.jotAuto, updatedAt: nowIso() }, 'notes sorting themselves');
+    return true;
+  }
 
   // Done cards finished before today, shown again on asking ("Show the N
   // finished earlier"), per board, until the app is reloaded.
@@ -4546,6 +4560,8 @@
     dropNoteCard: dropNoteCard,
     learnedNotes: learnedNotes,
     learnFromNotes: learnFromNotes,
+    notesSortThemselves: notesSortThemselves,
+    setNotesSortThemselves: setNotesSortThemselves,
     inboxDrop: id => window.bdDeleteCard(inboxId(), id),
     sortTargets: () => visibleBoards().filter(b => !b.virtual && !/^inbox/.test(b.id) && b.id !== CHANGE_ORDERS && editsBoard(b)),
     // One board's columns drawn on another tab -- the Maintenance board on

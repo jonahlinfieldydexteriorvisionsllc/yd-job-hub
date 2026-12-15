@@ -6852,6 +6852,7 @@ html[data-night] #stormWrap .storm-clockback { border-color:var(--brand-2); }
 .hm-note-why { font-size:12.5px; color:var(--muted); margin-top:4px; overflow-wrap:anywhere; }
 .hm-note-why .hm-note-again { margin-left:6px; min-height:36px; }
 .hm-note-learn { margin-top:10px; }
+.hm-note-learn .hm-note-auto { display:inline-block; margin:6px 0 0; min-height:44px; white-space:normal; }
 @media (pointer: coarse), (max-width:720px) { .hm-note-why .hm-note-again { min-height:44px; } }
 .hm-csorted { margin-top:10px; }
 .hm-csorted > summary { cursor:pointer; font-weight:600; font-size:14px; min-height:44px; display:flex; align-items:center; gap:6px; }
