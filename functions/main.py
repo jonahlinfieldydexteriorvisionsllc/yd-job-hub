@@ -1115,6 +1115,30 @@ def _receipts(request, path, headers):
             print("receipt photos season step failed:", e)
             return (json.dumps({"error": "QuickBooks couldn't be asked just now. Try again."}), 502, json_headers)
         return (json.dumps(out), 200, json_headers)
+    elif path == "/books/audit-now":
+        # Money -> Books check -> "Check the books now": the quarter so far
+        # (booksaudit.py). The owner's alone; one Claude call, counted.
+        if origin_blocked(request):
+            return (json.dumps({"error": "origin not allowed"}), 403, json_headers)
+        try:
+            uid = _caller(request)
+        except PermissionError as e:
+            return (json.dumps({"error": str(e)}), 401, json_headers)
+        import booksaudit
+        import spend
+        if spend.over_cap(_db):
+            return (json.dumps({"error": "Today's Claude spending limit is reached — try again tomorrow."}), 429, json_headers)
+        try:
+            body = request.get_json(silent=True) or {}
+            rec, usage = booksaudit.run_now(_db, _claude(), booksaudit.dg._now(), uid,
+                                            "year" if body.get("span") == "year" else "quarter", str(body.get("again") or ""))
+        except Exception as e:                      # noqa: BLE001
+            print("books check failed:", e)
+            return (json.dumps({"error": "The books couldn't be checked just now. Try again."}), 502, json_headers)
+        if usage is not None:
+            _record_spend(spend.today(), "booksaudit", usage, booksaudit.rc.MODEL)
+        return (json.dumps({"id": rec["id"], "items": len(rec.get("items") or []),
+                            "error": rec.get("error") or rec.get("lastError")}), 200, json_headers)
     elif path == "/receipts/qb-forward-recent":
         # "Send the ones from the last 14 days now" (Receipts tab): the email
         # receipts not yet sent to QuickBooks. The owner's alone -- it sends

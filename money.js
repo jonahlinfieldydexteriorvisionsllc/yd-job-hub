@@ -68,6 +68,13 @@
         return n ? plural(n, 'date') + ' coming up' : 'Nothing soon';
       },
       open: () => YDDeadlines.show() },
+    // What each check of the books found (booksaudit.js).
+    { id: 'audit', icon: '🔎', name: 'Books check', sees: owner,
+      sub: () => {
+        const n = window.YDBooksAudit ? YDBooksAudit.open() : 0, big = window.YDBooksAudit ? YDBooksAudit.left() : 0;
+        return n ? plural(n, 'thing') + ' to go over' + (big ? ' (' + big + ' big)' : '') : 'Quarterly + tax time';
+      },
+      open: () => YDBooksAudit.show() },
   ];
 
   let view = '';
@@ -94,7 +101,7 @@
     const tab = el('tabMoney');
     if (tab) tab.hidden = !list.length;
     document.querySelectorAll('.mn-moved').forEach(n => { n.hidden = !list.some(v => v.id === n.dataset.view); });
-    ['billsSection', 'paySheetSection', 'dlSection'].forEach(id => { const s = el(id); if (s) s.hidden = !owner(); });
+    ['billsSection', 'paySheetSection', 'dlSection', 'baSection'].forEach(id => { const s = el(id); if (s) s.hidden = !owner(); });
   }
 
   function render() {
@@ -135,6 +142,6 @@
   document.addEventListener('yd-auth', access);
   document.addEventListener('yd-my-record', access);
   // What each button says waiting there.
-  ['yd-invoices', 'yd-receipts', 'yd-bills', 'yd-subs', 'yd-deadlines', 'yd-paysheet'].forEach(ev =>
+  ['yd-invoices', 'yd-receipts', 'yd-bills', 'yd-subs', 'yd-deadlines', 'yd-paysheet', 'yd-booksaudit'].forEach(ev =>
     document.addEventListener(ev, () => { if (panelOn()) { buttons(); emptyNote(); } }));
 })();

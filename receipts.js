@@ -3283,6 +3283,8 @@
     odometerMissing: r => odoMissing(r),
     // A receipt's tags by name, for the app's search (search.js).
     tagNames: tagNames,
+    // A place's name (Money → Books check's spending table).
+    placeName: id => DEST_NAME[id] || '',
     loaded: () => loaded,
     // A Monthly bill just said where its store's receipts go (monthlybills.js).
     fileWaiting: fileWaiting,

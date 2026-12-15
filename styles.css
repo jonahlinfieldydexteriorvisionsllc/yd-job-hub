@@ -6953,3 +6953,29 @@ html[data-night] #stormWrap .visit-kind-btn.on { background:var(--accent); borde
 .rc-season-list summary { cursor:pointer; padding:6px 0; min-height:32px; }
 .rc-season-row { display:flex; flex-wrap:wrap; gap:4px 10px; align-items:center; padding:4px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; }
 .rc-season-row > span:first-child { flex:1 1 160px; min-width:0; }
+
+/* Money → Books check (booksaudit.js). */
+.ba-btns { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.ba-btns .btn { min-height: 44px; }
+.ba-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.ba-chips .rc-dest-chip { min-height: 44px; }
+.ba-title { margin: 12px 0 4px; }
+.ba-summary { font-size: 15px; line-height: 1.45; }
+.ba-item { border: 1px solid var(--border, #ddd); border-radius: 10px; padding: 10px 12px; margin: 8px 0; overflow-wrap: anywhere; }
+.ba-item.big { border-left: 4px solid #c0392b; }
+.ba-item.done { opacity: .55; }
+.ba-item.done b { text-decoration: line-through; }
+.ba-item p { margin: 6px 0 0; }
+.ba-tick { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; cursor: pointer; }
+.ba-tick input { width: 22px; height: 22px; flex: none; margin-top: 1px; }
+.ba-fix { color: var(--muted, #555); }
+.ba-ask { background: rgba(102, 65, 143, .08); border-radius: 8px; padding: 6px 8px; }
+.ba-go { margin-top: 8px; }
+.ba-go .btn { min-height: 44px; }
+.ba-what, .ba-spend { margin: 8px 0; }
+.ba-what summary, .ba-spend summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+.ba-what ul { margin: 4px 0 8px 18px; padding: 0; }
+.ba-spend h5 { margin: 12px 0 4px; }
+.ba-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.ba-table td, .ba-table th { padding: 4px 6px; border-bottom: 1px solid var(--border, #eee); text-align: left; overflow-wrap: anywhere; }
+.ba-table .ba-num { text-align: right; white-space: nowrap; }

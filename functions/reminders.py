@@ -187,6 +187,9 @@ def run(client_fn=None):
         # couldn't read read again; one still failing is a buzz once and waits
         # under Receipts -> Not in QuickBooks yet (receiptphotos.py).
         ("receipt photos to quickbooks", (), lambda: _receipt_photos(db, people, now, client_fn)),
+        # The books checked on Jan 15, Mar 1, Apr 10, Jul 10 and Oct 10
+        # (booksaudit.py): a list for the owner and his accountant.
+        ("books check", (), lambda: _books_check(db, people, now, client_fn)),
         # A job whose every piece of work is ticked off: a to-do on the
         # owner's My to-dos to go and look at it (workdone.js).
         ("work done", (), lambda: work_done(db, people, now)),
@@ -260,6 +263,11 @@ def _receipt_photos(db, people, now, client_fn=None):
     if got.get("sent") or got.get("failed") or got.get("read"):
         print("reminders: receipt photos: %d sent, %d failed, %d read again" % (got["sent"], got["failed"], got["read"]))
     return got.get("told") or []
+
+
+def _books_check(db, people, now, client_fn=None):
+    import booksaudit
+    return booksaudit.run(db, people, now, client_fn=client_fn)
 
 
 def _map_pins(db, people, now):

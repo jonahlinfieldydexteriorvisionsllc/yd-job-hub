@@ -1202,6 +1202,13 @@ service cloud.firestore {
     match /seoReports/{id} {
       allow read: if isOwner();
     }
+    // The books checked each quarter and at tax time (booksaudit.py writes
+    // them): the owner reads them and ticks items off, nothing else.
+    match /booksAudits/{id} {
+      allow read: if isOwner();
+      allow update: if isOwner()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ticks']);
+    }
     match /siteForms/{id} {
       allow read: if isOwner();
     }

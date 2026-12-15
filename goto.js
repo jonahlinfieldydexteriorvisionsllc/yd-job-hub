@@ -71,6 +71,7 @@
     'money:subs':      ['Money → Subs', () => tabShown('money') && owner(), money('subs')],
     'money:payroll':   ['Money → Payroll', () => tabShown('money') && can('hours', 'see'), money('payroll')],
     'money:tax':       ['Money → Tax dates', () => tabShown('money') && owner(), money('tax')],
+    'money:audit':     ['Money → Books check', () => tabShown('money') && owner(), money('audit')],
     'receipts':        ['Receipts', () => tabShown('receipts'), () => tab('receipts')],
     'receipts:odometer': ['Receipts → Odometer needed', () => tabShown('receipts'),
                           () => { tab('receipts'); bringUp(() => document.querySelector('#panel-receipts .rc-odo')); }],
@@ -124,7 +125,7 @@
   // In the order the editor's box lists them, grouped as the tabs are.
   const GROUPS = [
     ['Media', ['media', 'media:hookup', 'media:schedule', 'media:coming', 'media:up', 'media:website', 'media:nextdoor', 'media:asks', 'media:reviews']],
-    ['Money', ['money', 'money:owed', 'money:pay', 'money:subs', 'money:payroll', 'money:tax']],
+    ['Money', ['money', 'money:owed', 'money:pay', 'money:subs', 'money:payroll', 'money:tax', 'money:audit']],
     ['Receipts', ['receipts', 'receipts:odometer', 'receipts:notinqb', 'receipts:season']],
     ['Snow', ['snow', 'snow:route', 'snow:quote', 'snow:storms', 'snow:bills', 'snow:season', 'snow:past']],
     ['Supplies', ['supplies', 'supplies:orders', 'supplies:list', 'supplies:bought', 'supplies:checks']],

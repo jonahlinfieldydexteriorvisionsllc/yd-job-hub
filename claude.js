@@ -29,7 +29,7 @@
     '/joblog/now', '/joblog/update', '/inbox/draft', '/estimate/crew', '/followup/thanks', '/qb/invoices-now', '/qb/estimates-now',
     '/qb/invoice-remind', '/qb/invoice-take', '/qb/payments-now', '/qb/change-order', '/docs/email',
     '/digest/seo-report', '/digest/seo-trends', '/qb/snow-yes', '/geo/map-draft', '/reviews/check', '/reviews/reply', '/notes/sort',
-    '/receipts/read-photo', '/receipts/qb-photos-check', '/receipts/photos-delete', '/receipts/qb-send'];
+    '/receipts/read-photo', '/receipts/qb-photos-check', '/receipts/photos-delete', '/books/audit-now', '/receipts/qb-send'];
   const waitFor = path => (LONG_PATHS.indexOf(path) !== -1 ? LONG_MS : SHORT_MS);
 
   // How many asks are still waiting for their answer. The page never reloads

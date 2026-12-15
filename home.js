@@ -1391,6 +1391,10 @@
       const nq = YDReceipts.notInQb ? YDReceipts.notInQb() : 0;
       if (nq) rows.push(line('⚠️', '<b>' + plural(nq, 'receipt photo') + ' not in QuickBooks yet</b>',
         'Tap to see why and fix them', '', 'rcOpenNotInQb()'));
+      // The books check's items not ticked off yet (booksaudit.js).
+      const ba = window.YDBooksAudit ? YDBooksAudit.left() : 0;
+      if (ba) rows.push(line('🔎', '<b>' + plural(ba, 'big thing') + ' from the books check to go over</b>',
+        'Fix what you can; the rest are questions for your accountant', '', 'openBooksAudit()'));
       const odo = YDReceipts.odometerNeeded ? YDReceipts.odometerNeeded() : 0;
       if (odo) rows.push(line('🚚', '<b>' + plural(odo, 'vehicle receipt') + ' need' + (odo === 1 ? 's' : '') + ' the odometer</b>',
         'Type what the odometer said — at the top of Receipts', '', "switchTab('receipts')"));
