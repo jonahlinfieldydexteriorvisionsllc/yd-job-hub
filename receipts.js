@@ -2237,7 +2237,7 @@
       '<div class="rc-sum">' + summary +
         '<span class="muted">' + (summary ? '· ' : '') + esc(KIND[r.kind] || 'Other') + '</span></div>' +
       noteHtml(r, 'c') +
-      sentForHtml(r) + unreadHtml(r, rid) +
+      sentForHtml(r) + shotHtml(r, rid) + unreadHtml(r, rid) +
       (r.whose === 'unsure' && !r.sentFor ? '<div class="rc-note">Claude was not sure this one is for the business.</div>' : '') +
       (sug && free.length && to === 'job' && !r.sentFor ? '<div class="rc-suggest">Looks like <b>' + jobNameHtml(sug.name, sug.est) + '</b>' +
         (why ? ' — ' + esc(why) : '') + '</div>' : '') +
@@ -2456,12 +2456,77 @@
   }
   // (Was rcPhoto, which the camera button below also defined -- the later
   // one won, and 🖼 Photo opened the camera instead of the picture.)
-  window.rcViewPhoto = async function (rid) {
-    const r = receipts[rid];
-    if (!r || !r.photoPath || !window.YDStore) return;
-    try { window.open(await window.YDStore.url(r.photoPath), '_blank', 'noopener'); }
-    catch (e) { showToast('The photo could not be opened — try again with signal'); }
+  //
+  // Opened over the screen, in Job Hub itself. It used to open a new browser
+  // tab once Storage had answered with the photo's address -- by then the tap
+  // no longer counted as one, and a phone blocks such a tab without a word:
+  // the button did nothing.
+  const photoUrls = {};        // Storage path -> its address, once asked
+  const photoUrl = path => photoUrls[path] ? Promise.resolve(photoUrls[path])
+    : window.YDStore ? window.YDStore.url(path).then(u => (photoUrls[path] = u))
+    : Promise.reject(new Error('Not ready yet'));
+  let photoOpen = 0;           // which opening an answer belongs to
+  function photoWindow(title) {
+    let v = el('rcPhotoView');
+    if (!v) {
+      v = document.createElement('div');
+      v.id = 'rcPhotoView';
+      // modal-overlay: Esc and the phone's Back close it (app.js).
+      v.className = 'modal-overlay jp-viewer rc-photo-view';
+      v.setAttribute('role', 'dialog');
+      v.setAttribute('aria-label', 'Receipt photo');
+      v.onclick = ev => { if (ev.target === v || ev.target.classList.contains('jp-v-img')) rcPhotoClose(); };
+      document.body.appendChild(v);
+    }
+    v.innerHTML = '<div class="jp-v-top"><span class="jp-v-who">🧾 ' + esc(title) + '</span>' +
+        '<button type="button" class="jp-v-x modal-close" onclick="rcPhotoClose()" aria-label="Close">&times;</button></div>' +
+      '<div class="jp-v-img"><span>Opening the photo…</span></div><div class="jp-v-bar"></div>';
+    v.classList.add('active');
+    return { v: v, mine: ++photoOpen };
+  }
+  function photoInto(w, src, link) {
+    if (w.mine !== photoOpen) return;
+    const img = document.createElement('img');
+    img.alt = 'The receipt photo';
+    img.onload = () => { if (w.mine === photoOpen) w.v.querySelector('.jp-v-img').replaceChildren(img); };
+    img.onerror = () => photoFailed(w);
+    img.src = src;
+    if (link) w.v.querySelector('.jp-v-bar').innerHTML = '<a class="btn" href="' + esc(src) + '" target="_blank" rel="noopener">Full size</a>';
+  }
+  function photoFailed(w, e) {
+    if (w.mine !== photoOpen) return;
+    w.v.querySelector('.jp-v-img').textContent = e && e.code === 'storage/object-not-found' ? 'The photo itself is missing from Job Hub'
+      : e && e.code === 'storage/unauthorized' ? 'You can’t see receipt photos with this sign-in'
+      : 'The photo could not be opened — try again with signal';
+  }
+  window.rcPhotoClose = function () {
+    photoOpen++;
+    const v = el('rcPhotoView');
+    if (v) { v.classList.remove('active'); v.innerHTML = ''; }
   };
+  window.rcViewPhoto = function (rid) {
+    const r = receipts[rid];
+    if (!r || !r.photoPath) return;
+    const w = photoWindow((r.vendor || 'Receipt photo') + ' · ' + fmtDateMD(r.date) + (r.addedByName ? ' · from ' + r.addedByName : ''));
+    photoUrl(r.photoPath).then(u => photoInto(w, u, true), e => photoFailed(w, e));
+  };
+  // The picture itself on a receipt Claude couldn't read (Jonah, 23 Dec
+  // 2026: "i need to be able to view the photo inside job hub when this
+  // happens"): there is nothing else on it to sort it by. Tap for all of it.
+  function shotHtml(r, rid) {
+    if (!r.unread || !r.photoPath) return '';
+    const u = photoUrls[r.photoPath];
+    return '<button type="button" class="rc-shot" onclick="rcViewPhoto(\'' + rid + '\')" aria-label="See the whole receipt photo">' +
+      '<img alt="" data-shot="' + esc(r.photoPath) + '"' + (u ? ' src="' + esc(u) + '"' : ' hidden') + '>' +
+      '<span>🖼 Tap to see the photo</span></button>';
+  }
+  // After a draw: the pictures whose address is not known yet are asked for.
+  function fillShots() {
+    document.querySelectorAll('#rcList img[data-shot]:not([src])').forEach(img => {
+      photoUrl(img.dataset.shot).then(u => { img.src = u; img.hidden = false; },
+        e => console.warn('[receipts] photo not shown:', (e && e.code) || e));
+    });
+  }
   window.rcToQb = async function (rid) {
     if (!sorts() || !window.YDClaude) return;
     showToast('Sending it to QuickBooks…');
@@ -2591,6 +2656,7 @@
             : 'Claude says: ' + esc((r.unread && r.unread.why) || q.error || 'it may not be a receipt') + ' — held until you say')
         : old ? 'Job Hub never sent this one (it came in before Dec 15). Unless you entered it in QuickBooks yourself, send it.'
         : '<span title="' + esc(q.error || '') + '">Job Hub tried for about 5 hours: ' + esc(plainQbWhy(q.error)) + '</span>') + '</div>' +
+      shotHtml(r, rid) +
       '<div class="rc-nq-btns">' +
         (r.photoPath ? '<button class="btn btn-sm" onclick="rcViewPhoto(\'' + rid + '\')">🖼 Photo</button>' : '') +
         (held ? '<button class="btn btn-sm" onclick="rcQbAnyway(\'' + rid + '\')">📤 It’s a business receipt — send it</button>' +
@@ -2815,6 +2881,7 @@
         esc(r.summary || '') + (tagsOf(r).length ? ' ' + tagChipsHtml(r) : '') + '</span>' +
         where + chipsHtml('h', rid, r) + qbHtml(r, rid, true) +
         '<span class="rc-row-amt">' + money(r.totalCents) + '</span>' +
+        (r.photoPath ? '<button class="btn btn-sm" onclick="rcViewPhoto(\'' + rid + '\')">🖼 Photo</button>' : '') +
         (r.link ? '<a class="btn btn-sm" href="' + esc(r.link) + '" target="_blank" rel="noopener">Email</a>' : '') +
         (aside && sorts() ? '<button class="btn btn-sm" onclick="rcAsideWhy(\'' + rid + '\')" title="Change the note">✎ Why</button>' : '') +
         ((r.status === 'skipped' || notOne) && sorts() ? '<button class="btn btn-sm" onclick="rcPutBack(\'' + rid + '\')">Put back</button>' : '') +
@@ -2921,6 +2988,7 @@
         : '<p class="empty-msg">Nothing ' + (old.length ? 'new ' : '') + 'to sort. Receipts that arrive by email show up here by themselves.</p>') +
         pulledHtml(old, jobs) + seasonHtml() +
         '<datalist id="rcWhyIdeas">' + WHY_IDEAS.map(w => '<option value="' + esc(w) + '">').join('') + '</datalist>';
+    fillShots();
     renderHistory();
   }
 
@@ -3851,6 +3919,8 @@
       : '🧾 ' + (n === 1 ? '1 receipt' : n + ' receipts') + ' safe on this phone, waiting for signal — ' + (n === 1 ? 'it sends' : 'they send') + ' by itself';
     const html = '<span class="rc-sendbar-t">' + esc(words) + '</span>' +
       (sending ? '' : '<button class="btn btn-sm" onclick="rcSendAgain()">Try again</button>') +
+      // Still only on this phone: seen from here.
+      (!sending ? '<button class="btn btn-sm" onclick="rcSeeWaiting(\'' + safeId((failed[0] || again || last).id) + '\')">🖼 Photo</button>' : '') +
       // Waiting for signal: where it goes can still be changed.
       (!sending && !failed.length ? changeBtn : '') +
       (failed.length && !sending ? '<button class="btn btn-sm" onclick="rcThrowAway()">Throw away</button>' : '');
@@ -3858,6 +3928,10 @@
     bar.classList.toggle('failed', !!failed.length && !sending);
     bar.hidden = false;
   }
+  window.rcSeeWaiting = function (id) {
+    const it = rq[id];
+    if (it) photoInto(photoWindow('Still on this phone' + (it.forName ? ' · for ' + it.forName : '')), 'data:' + it.mediaType + ';base64,' + it.data);
+  };
   window.rcSendAgain = function () { sendQueued(true); };
   // Only the ones the server turned down: a photo still waiting for signal
   // is never thrown away by this.

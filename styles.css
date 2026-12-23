@@ -6979,3 +6979,13 @@ html[data-night] #stormWrap .visit-kind-btn.on { background:var(--accent); borde
 .ba-table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .ba-table td, .ba-table th { padding: 4px 6px; border-bottom: 1px solid var(--border, #eee); text-align: left; overflow-wrap: anywhere; }
 .ba-table .ba-num { text-align: right; white-space: nowrap; }
+
+/* A receipt's photo: opened over the screen (rcViewPhoto), and shown on the
+   card of one Claude couldn't read (receipts.js shotHtml). */
+.modal-overlay.rc-photo-view { padding:0; z-index:4000; background:rgba(10,8,14,.94); align-items:stretch; justify-content:flex-start; }
+.rc-photo-view .jp-v-img { padding:0 10px; text-align:center; overflow:hidden; }
+.rc-photo-view .jp-v-x { position:static; }
+.rc-shot { display:block; width:100%; max-width:360px; margin:8px 0; padding:0; border:1px solid var(--border-strong); border-radius:10px; overflow:hidden; background:var(--surface); color:var(--text); cursor:pointer; font:inherit; font-size:13.5px; font-weight:600; }
+.rc-shot img { display:block; width:100%; height:240px; object-fit:contain; background:rgba(0,0,0,.06); }
+.rc-shot img[hidden] { display:none; }
+.rc-shot span { display:flex; align-items:center; justify-content:center; min-height:44px; }
