@@ -138,7 +138,7 @@ def is_bot(body):
 # a seller costs far less than a customer marked spam.
 #
 # Each group counts once however often it matches. A form is a pitch only with
-# at least one STRONG sign (a seller's words, weighted 3 or 4) AND SPAM_AT
+# at least one STRONG sign (a seller's words, weighted 2 to 4) AND SPAM_AT
 # points in all, so a real customer whose message happens to have a link, a "hope this
 # finds you well" or a work email never gets there on those alone. Even then
 # it is only a flag: selling() below has Claude make the call. Things that
@@ -148,6 +148,7 @@ SPAM_AT = 4
 _rx = re.compile
 # Weight 4: words only a seller writes, enough by themselves.
 # Weight 3: a seller's words a customer could just about write, so never enough alone.
+# Weight 2: words a customer who refers work could write too (the lead brokers).
 # Careful with 4: "seo" is also a surname and "demo" is a contractor's word for
 # tearing out, so neither is a 4 by itself.
 STRONG = (
@@ -162,6 +163,15 @@ STRONG = (
          r"|rank (you|your (business|site|website|company))\b|get (you|your business) (ranked|ranking|to rank|on the first page)"
          r"|listing (on google )?is (unclaimed|incomplete|not verified|unverified)|claim your (free )?(google )?listing"
          r"|(review|reputation) management|(manage|managing|get (you )?more) (your )?(online )?(5|five)[- ]star reviews")),
+    # Reviews for sale and bad ones taken down (Jonah, 23 Dec 2026, after one
+    # came in as a lead: "website form was spam"). A customer praises reviews
+    # ("your 5-star reviews are why I'm writing") and never offers to change them.
+    (4, "it sells reviews or takes bad ones down",
+     _rx(r"\b(boost|increase|improve|raise|grow)(ing)? (your|their|the) (\w+ ){0,2}?(ratings?|reviews)\b"
+         r"|\b(paid |guaranteed |permanent )?(removal (of|for)|remov(e|ing)|delet(e|ing)|tak(e|ing) down) (your |any |all |the |those )?"
+         r"((unfair|negative|bad|fake|1[- ]star|one[- ]star) )+(\w+ )?reviews\b"
+         r"|\b(buy|sell|provide|deliver)(ing)? (you )?((real|local|genuine|verified|permanent|more|new) )*"
+         r"((5|five)[- ]star |google )+reviews\b")),
     (3, "it talks about where you show up on Google",
      _rx(r"google maps (results?|rankings?|pack)|(top (3|three)|first page|page one) (on|of|in) (google|the maps?|search results)"
          r"|(not|isn'?t|aren'?t) (currently )?showing up (in|on) (google|the top|search results|the maps?)")),
@@ -209,6 +219,25 @@ STRONG = (
          r"|funding (for|options for) your business|\b(we|i) offer (equipment |business )?financing")),
     (4, "it wants you in a directory", _rx(r"get listed (on|in) our|our (local )?(contractor|business|home ?pro) directory"
                                            r"|sign up for your (free )?listing")),
+    # The same thing called a catalogue or a marketplace, free ones too (23 Dec
+    # 2026, after two came in as leads). Only when they run it or want his
+    # business in it: a property manager adding him to "our vendor list" or
+    # "our bid list" is a customer.
+    (4, "it wants you in a catalogue or a marketplace",
+     _rx(r"\b(catalog(ue)?|marketplace|directory)\b[^\n]{0,100}\b(add|list|feature|showcase) your (business|company) (to|in|on) it\b"
+         r"|\b(add|list|feature|include|showcase) your (\w+,? ){0,6}?(business|company|products?|services?) (to|in|on) (our|the|this|my) "
+         r"(\w+ ){0,3}?(catalog(ue)?|marketplace|directory)\b"
+         r"|\bmarketplace (that |which )?(we|i) (run|operate|own|built)\b"
+         r"|\bshowcase your [^.?!\n]{0,60}\b(products?|services?|business|company)\b[^.?!\n]{0,40}\b(catalog(ue)?|marketplace)\b")),
+    # Lead brokers writing as if they had a client for him (23 Dec 2026). Only
+    # 2: a realtor or a property manager can offer to send him work too, so a
+    # link or his business's name beside it isn't enough. It takes a real sign
+    # of selling, like a "leads" email address.
+    (2, "it offers to send you clients, like a lead broker",
+     _rx(r"\bbefore (we|i) make (any|an|the) introductions?\b"
+         r"|\b(service|jobs?|work|projects?)( that)? you'?d (rather|prefer|like) (that )?(we|us|i|me) (to )?send your way\b"
+         r"|\b(landscap\w+|hardscap\w+|contractor|snow removal|lawn care) partner for (our )?(clients|customers)\b"
+         r"|\b(clients|customers|homeowners) (we|i) (can|could|would like to|want to) (send|refer|introduce) (to )?you\b")),
     (3, "it offers a partnership or a program to sign up for",
      _rx(r"partner program|partnerships? (outreach|team|opportunit)|(potential|mutually beneficial) (partnership|arrangement)"
          r"|collaboration opportunit|feature you on our (platform|site|blog|channel|page)"
@@ -412,13 +441,15 @@ JUDGE_WAIT_S = 15
 JUDGE_SYSTEM = """You read one message sent through the contact form on the website of YD Exterior \
 Visions, a landscaping, hardscaping and snow removal company near Madison, Wisconsin. Decide one thing: \
 is the person SELLING something to YD -- marketing, SEO, Google reviews, websites, leads, software, \
-financing or payment processing for YD, a directory, a partner or referral program, cleaning, insurance, \
+financing or payment processing for YD, a listing in a directory, catalogue or marketplace (free ones too), \
+a partner or referral program, a lead broker's offer to send YD clients, cleaning, insurance, \
 staffing, supplies -- or is it anyone else?
 
 selling is true ONLY when the message is clearly a pitch to YD. It is false for everyone asking YD for \
 work or a price, however they write it: homeowners, renters, landlords, property managers, HOAs, churches, \
 schools, offices, restaurants and other businesses wanting work done at their place, people writing about \
-someone else's property, people who mention that their own job is in marketing, sales, finance or \
+someone else's property, realtors, builders and property managers with a real job or client of their own, \
+people who mention that their own job is in marketing, sales, finance or \
 software, people asking YD about financing, payment plans, yearly contracts or a "partnership" for work YD \
 would do for them, people following up or annoyed that nobody called back, people asking to stop emails, \
 and also people asking about a job or wanting to buy the business. When in doubt, false: a customer marked \
