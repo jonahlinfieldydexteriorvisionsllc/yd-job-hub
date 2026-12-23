@@ -630,7 +630,8 @@
   // filed to `to`. Hands back the receipt with those splits on it (written
   // with the caller's own write), the words for its toast, and `none` when
   // nothing is left for `to`.
-  function splitOff(rid, r, to, auto) {
+  // `only`: just the lines that go to that one place (foodSweep).
+  function splitOff(rid, r, to, auto, only) {
     const same = { r: r, said: '', none: false };
     if (NO_DIVIDING.indexOf(to) !== -1 || r.whose === 'personal' || r.kind === 'travel') return same;
     if (splitting[rid] && ticked[rid] && ticked[rid].size) return same;
@@ -640,7 +641,7 @@
     const groups = {};
     free.forEach(i => {
       const p = lineOff(lines[i]);
-      if (p && p !== to) (groups[p] = groups[p] || []).push(i);
+      if (p && p !== to && (!only || p === only)) (groups[p] = groups[p] || []).push(i);
     });
     const places = Object.keys(groups);
     if (!places.length) return same;
@@ -665,6 +666,95 @@
     const said = added.map(s => s.lines.length + (s.to === 'amenity' ? ' food & drink line' : ' line') +
       (s.lines.length === 1 ? '' : 's') + ' (' + money(s.cents + s.taxCents) + ') → ' + s.name).join(' · ');
     return { r: Object.assign({}, r, { splits: (r.splits || []).concat(added) }), said, none };
+  }
+  // ---- food off a receipt still waiting to be sorted
+  //
+  // Jonah, 23 Dec 2026: "receipts sorter should be able to auto sort any food
+  // items on receipts to crew amenities". The food only came off when a
+  // receipt was filed (splitOff), so one waiting in To sort kept it, and one
+  // of nothing but food still waited for a tap. Now the food goes by itself:
+  // the rest stays to sort, and a receipt of only food is filed.
+  //
+  // Left alone: a household's receipt and the places never divided; bills
+  // (a water bill is no drink), and orders a later email may still fill in
+  // (receipts.py _save does that only while nothing is sorted); one on its
+  // way somewhere by itself (autoSort divides it there); one with his note
+  // on it; one he is working on; one he took back (rcUndo); one that may be
+  // in twice, or whose lines don't make its total; and the year's pull.
+  const FOOD_SETTLE_MS = 3 * 60 * 1000;   // the server may still be placing it
+  const FOOD_NOT_DOCS = ['invoice', 'order_confirmation', 'shipping_notice', 'ready_for_pickup', 'person_payment'];
+  const FOOD_NOT_KINDS = ['travel', 'loan_payment', 'card_payment', 'utilities_and_phone', 'office_and_software',
+    'insurance', 'company', 'marketing'];
+  function maybeTwin(rid, r) {
+    const day = d => Date.parse(String(d || '').slice(0, 10) + 'T12:00:00Z');
+    const word = v => String(v || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)[0] || '';
+    return Object.keys(receipts).some(id => {
+      const x = receipts[id];
+      return id !== rid && x && !notReceiptNow(x) && x.totalCents === r.totalCents && word(x.vendor) === word(r.vendor) &&
+        !(Math.abs(day(x.date) - day(r.date)) > 3 * 864e5);
+    });
+  }
+  function foodWaits(rid, r) {
+    if (!r || r.pulled || r.unread || !toSortNow(r) || (r.splits || []).length || !(r.lines || []).length) return false;
+    if (r.whose === 'personal' || FOOD_NOT_DOCS.indexOf(r.docType) !== -1 || FOOD_NOT_KINDS.indexOf(r.kind) !== -1) return false;
+    if (r.auto && (r.auto.state === 'ready' || r.auto.state === 'adding')) return false;
+    if (r.sentFor && NO_DIVIDING.indexOf(r.sentFor.to) !== -1) return false;
+    if ((r.statusChange || {}).handBack || (r.note && r.note.text)) return false;
+    if (subsBill(r) || (window.YDMonthlyBills && YDMonthlyBills.placeFor && YDMonthlyBills.placeFor(r))) return false;
+    const sum = r.lines.reduce((t, l) => t + (l.cents || 0), 0) + (r.taxCents || 0);
+    if (!(r.totalCents > 0) || Math.abs(sum - r.totalCents) > 2 || maybeTwin(rid, r)) return false;
+    return r.lines.some(l => lineOff(l) === 'amenity');
+  }
+  const handsOn = rid => !!(leaving[rid] || splitting[rid] || ticked[rid] || dest[rid] || chosen[rid] != null);
+  const foodTried = {};       // refused by the server: not asked again this visit
+  let foodTimer = 0, foodBusy = false;
+  function foodSoon(ms) { clearTimeout(foodTimer); foodTimer = setTimeout(foodSweep, ms || 4000); }
+  async function foodSweep() {
+    if (foodBusy) { foodSoon(); return; }
+    if (!sorts() || !loaded || !window.YDDb || !window.YDDb.transact || navigator.onLine === false) return;
+    foodBusy = true;
+    try {
+      // What he said to leave alone must be known first (readLearned).
+      await readLearned();
+      if (!learnedAt) return;
+      const said = [];
+      let wait = 0;
+      for (const rid of Object.keys(receipts)) {
+        if (foodTried[rid] || handsOn(rid) || !foodWaits(rid, receipts[rid])) continue;
+        const age = Date.now() - Date.parse(receipts[rid].createdAt || 0);
+        if (age < FOOD_SETTLE_MS) { wait = Math.max(wait, FOOD_SETTLE_MS - age); continue; }
+        let patch = null, off = null;
+        try {
+          // On the receipt as the server has it: two devices, or someone
+          // sorting it this minute, never both write it.
+          await window.YDDb.transact([['receipts', rid]], ([d]) => {
+            patch = off = null;
+            if (!d || handsOn(rid) || !foodWaits(rid, d)) return [null];
+            off = splitOff(rid, d, '', true, 'amenity');
+            if (!off.said) return [null];
+            patch = { splits: off.r.splits, status: off.none ? 'done' : 'new',
+              updatedAt: new Date().toISOString(), updatedBy: (me() || {}).uid || '' };
+            return [patch];
+          });
+        } catch (e) {
+          if (e && e.code === 'permission-denied') foodTried[rid] = true;
+          console.warn('[receipts] food not split off:', (e && e.code) || e);
+          continue;
+        }
+        // Signed out, or deleted, meanwhile: the server has it.
+        const was = receipts[rid];
+        if (!patch || !was) continue;
+        receipts[rid] = Object.assign({}, was, patch);
+        // Who moved it, in a write of its own (write, above).
+        if (off.none) write(rid, { statusChange: window.YDStages.stamp('done', BY_ITSELF) });
+        said.push((was.vendor || 'Receipt') + ': ' + off.said);
+      }
+      if (said.length) {
+        showToast('🧾 ' + (said.length === 1 ? said[0] : 'Food & drinks off ' + said.length + ' receipts → Crew amenities'), 5000);
+        redraw(true);
+      }
+      if (wait) foodSoon(wait + 1000);
+    } finally { foodBusy = false; }
   }
   // Every line went elsewhere by itself: the receipt is done with that.
   function finishSplitOff(rid, r, off, auto) {
@@ -3281,6 +3371,7 @@
 
   function stop() {
     unsubs.forEach(u => { try { u(); } catch (e) {} });
+    clearTimeout(foodTimer);
     unsubs = []; receipts = {}; state = null; loaded = false;
     forgetLeaving();
     toSort = {}; recent = {}; older = {}; since = ''; olderState = '';
@@ -3299,6 +3390,8 @@
       document.dispatchEvent(new CustomEvent('yd-receipts'));
       // Photos sent in for a job, read cleanly: onto it (autoSort).
       if (loaded) autoSoon();
+      // Food on the ones still waiting: to Crew amenities (foodSweep).
+      if (loaded) foodSoon();
     };
     unsubs.push(window.YDDb.watchWhere('receipts', 'status', 'new', changes => {
       toSortHeard = true;
