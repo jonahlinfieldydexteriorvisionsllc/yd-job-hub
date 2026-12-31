@@ -1633,7 +1633,7 @@
         noteBtn('p', rid, r) + deleteBtn(rid, true) +
       '</div>' +
       // A bill Claude put here from a note says so under it.
-      noteHtml(r, 'p') + noteEditHtml('p', rid, r);
+      foreignHtml(r) + noteHtml(r, 'p') + noteEditHtml('p', rid, r);
   }
   // Late first, then by when each is due; the year's pull folded away --
   // and kept open through a redraw once he opens it.
@@ -2326,7 +2326,7 @@
       '</div>' +
       '<div class="rc-sum">' + summary +
         '<span class="muted">' + (summary ? '· ' : '') + esc(KIND[r.kind] || 'Other') + '</span></div>' +
-      noteHtml(r, 'c') +
+      foreignHtml(r) + noteHtml(r, 'c') +
       sentForHtml(r) + shotHtml(r, rid) + unreadHtml(r, rid) +
       (r.whose === 'unsure' && !r.sentFor ? '<div class="rc-note">Claude was not sure this one is for the business.</div>' : '') +
       (sug && free.length && to === 'job' && !r.sentFor ? '<div class="rc-suggest">Looks like <b>' + jobNameHtml(sug.name, sug.est) + '</b>' +
@@ -2352,6 +2352,17 @@
       tagEditHtml('c', rid, r) + noteEditHtml('c', rid, r) +
       qbHtml(r, rid) +
     '</div>';
+  }
+
+  // Paid in another country's money: what was printed, and that the dollars
+  // are that day's rate, not the card's own (functions/receipts.py _in_dollars).
+  function foreignHtml(r) {
+    const f = r && r.foreign;
+    if (!f || !f.currency) return '';
+    const n = Number(f.total) || 0;
+    return '<div class="rc-hint">💱 ' + esc(n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + f.currency) +
+      ' on the receipt. The dollars are ' + (f.day ? 'the exchange rate on ' + fmtDateMD(f.day) : 'a rough exchange rate') +
+      ', so your card may show a little more or less.</div>';
   }
 
   // The invoice of an order, joined to the order's receipt by the email
@@ -2977,7 +2988,7 @@
         ((r.status === 'skipped' || notOne) && sorts() ? '<button class="btn btn-sm" onclick="rcPutBack(\'' + rid + '\')">Put back</button>' : '') +
         tagBtn('h', rid) + noteBtn('h', rid, r) + menuHtml('h', rid, r) + deleteBtn(rid, true) +
       '</div>' +
-      noteHtml(r, 'h') +
+      foreignHtml(r) + noteHtml(r, 'h') +
       (aside ? '<div class="rc-aside-why">' + (why ? 'Why: ' + esc(why) : '<span class="muted">No note for why</span>') + '</div>' : '') +
       // What the mark taught the email reader (rcNotReceipt).
       (notOne ? '<div class="rc-aside-why">' + (r.notReceipt && r.notReceipt.skip ? 'Mail like it is passed over unread.'

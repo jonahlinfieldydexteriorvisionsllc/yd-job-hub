@@ -180,13 +180,24 @@ OWED_SIGN = re.compile(r"\b(amount due|balance due|payment due|due date|due on|d
 PAID_DOCS = ("receipt", "refund", "order_confirmation", "person_payment", "shipping_notice", "ready_for_pickup")
 
 
-MONEY = re.compile(r"\$\s?(\d[\d,]*(?:\.\d{1,2})?)")
+# An amount of money: "$2.10", and the way some companies write it, "USD 2.10"
+# or "2.10 USD" (30 Dec 2026: Microsoft's renewals say "you were charged USD
+# 2.10", showed no amount to this, and were passed over by code). Other
+# countries' money counts as well (_in_dollars turns it into dollars).
+_CODES = r"(?:USD|MXN|CAD|EUR|GBP)"
+MONEY = re.compile(r"(?:[$€£]|\b" + _CODES + r")\s?\$?\s?(\d[\d,]*(?:\.\d{1,2})?)|"
+                   r"(?<![\d,.])(\d[\d,]*(?:\.\d{1,2})?)\s?" + _CODES + r"\b")
+# Words that say money was taken with no amount beside them (Microsoft, 26 Oct
+# 2026: "you were charged to renew your subscription"). Only enough to have
+# the email looked at (says_money), never to call a bill paid.
+CHARGED = re.compile(r"\byou(?:['’]ve| have)? (?:were|was|been) charged\b|"
+                     r"\b(?:subscription|membership|plan|license)\b[^.!?\n]{0,60}\b(?:has been|was) renewed\b", re.I)
 
 
 def _money_in(m):
-    """Whether the email itself shows a dollar amount above nothing."""
+    """Whether the email itself shows an amount of money above nothing."""
     text = " ".join(str(m.get(k) or "") for k in ("subject", "snippet", "text"))
-    for x in MONEY.findall(text):
+    for x in (a or b for a, b in MONEY.findall(text)):
         try:
             if float(x.replace(",", "")) > 0:
                 return True
@@ -517,7 +528,7 @@ hardscaping and snow-removal company near Madison, Wisconsin, owned by Jonah Lin
 You are given a numbered list of messages: sender, subject, date, the first words, and \
 attachment names. Keep the ones that are a record of buying or paying for something: a \
 receipt, an invoice or bill from a supplier or service, an order confirmation, a shipped or \
-delivered notice for an order, a payment confirmation, a refund, a payment toward a credit card \
+delivered notice for an order, a payment confirmation, a subscription that renewed and was charged, a refund, a payment toward a credit card \
 (the card company saying a payment to the card was received, posted or scheduled) — and money \
 sent from the business's bank to a person (a person-to-person payment, Zelle or similar: these are \
 paychecks).
@@ -554,8 +565,8 @@ Rules:
 - Copy, never guess. Every amount must be in the email or its attachments. If the lines cannot \
 be read, leave items empty but still give the total if it is shown.
 - items: every charged line -- products, delivery, fuel surcharge, pallet deposit, fees. A \
-discount or a returned item is a line with a negative amount. amount is the line's total in \
-dollars (quantity times unit price), not the unit price. qty is 0 when not shown. unit as \
+discount or a returned item is a line with a negative amount. amount is the line's total \
+(quantity times unit price), not the unit price. qty is 0 when not shown. unit as \
 printed: ton, yd, bag, ea, pallet, sq ft, gal.
 - name: what the item is, as a person would say it, with the size or colour if printed \
 ("Holland paver 6x9 charcoal", "Washed 3/4 stone"). Leave out SKU noise; item_number holds it.
@@ -569,8 +580,13 @@ chips, bone meal, a grill or pizza oven, a fee.
 "Included in SET-...", "part of kit"): keep each piece as its own line with its own price, name each \
 as a piece of that one set ("Tailgate handle set, piece 1 of 2"), and count it as ONE thing bought in \
 the summary -- never "two handles".
-- unit_price: the price of one unit as printed, in dollars; 0 when not shown.
-- tax: the sales tax in dollars, 0 if none is shown. total: what was charged in all. On an invoice \
+- unit_price: the price of one unit as printed; 0 when not shown.
+- currency: the money the amounts are in, as its three-letter code: "USD" for US dollars (also when \
+nothing says otherwise), "MXN" when the email says MXN, pesos or MX$, "CAD", "EUR" and so on. A "$" \
+alone does not make it US dollars: "$10,090 MXN" is MXN. Copy the amounts as printed, never convert \
+them. When the email also gives what was charged in US dollars, give every amount in US dollars and \
+currency "USD"; leave items empty if only the total is given in US dollars.
+- tax: the sales tax, 0 if none is shown. total: what was charged in all. On an invoice \
 that shows a payment or deposit already taken off (paid by card, a prior payment), total is the \
 invoice's total before it -- what the goods and services cost -- never the balance left to pay. \
 On a receipt for a payment that also lists a credit taken off its invoice afterwards ("Credited total", \
@@ -651,8 +667,9 @@ RECEIPT_SCHEMA = {
     "additionalProperties": False,
     "required": ["is_purchase", "whose", "doc_type", "kind", "vendor", "order_number", "date",
                  "items", "tax", "total", "paid", "deliver_to", "job_hint", "summary", "payee",
-                 "pickup_location", "pickup_by", "fulfilment", "delivery_date", "due_date", "po"],
+                 "pickup_location", "pickup_by", "fulfilment", "delivery_date", "due_date", "po", "currency"],
     "properties": {
+        "currency": {"type": "string"},
         "is_purchase": {"type": "boolean"},
         "whose": {"type": "string", "enum": ["business", "personal", "unsure"]},
         "doc_type": {"type": "string", "enum": ["receipt", "invoice", "order_confirmation",
@@ -998,7 +1015,107 @@ def read_receipt(client, m, bank="", part=None, note=""):
     if note:
         blocks.append({"type": "text", "text": NOTE_HEAD + note[:NOTE_MAX]})
     got, used, err = _ask(client, read_system(bank), blocks, RECEIPT_SCHEMA, "medium")
-    return _balance_credit(_as_card_payment(_drop_account_no(got, m), m), m), used, err
+    got = _balance_credit(_as_card_payment(_drop_account_no(got, m), m), m)
+    try:
+        return _in_dollars(got, _mail_day(m)), used, err
+    except NoRate as e:
+        return None, used, str(e)       # an error: read again next run
+
+
+# ------------------------------------------------ other countries' money
+#
+# Every amount on a receipt is US cents. A flight booked on Expedia's Mexican
+# site read "$10,090 MXN" and was saved as $10,090.00, some $9,500 too much on
+# Travel (30 Dec 2026). The read now says which money it is (`currency`), and
+# plain code turns it into dollars at that day's rate: the European Central
+# Bank's (frankfurter.dev), else a second free list with every currency. Only
+# the currency and the day are sent. What the card really charged differs by
+# its own rate and fee, so the receipt keeps the amount as printed (`foreign`)
+# and says it is about. No rate from either list: ROUGH, for the money he is
+# likely to meet, so an outage never loses a receipt; for any other, an error,
+# tried again next run -- never saved as dollars it is not.
+# As they were on 30 Dec 2026.
+ROUGH = {"MXN": 0.0524, "CAD": 0.6925, "EUR": 1.0597, "GBP": 1.2699}
+# How a read may write US dollars.
+DOLLARS = re.compile(r"^(us|usd|u\.?s\.?|united states|american)?[\s$]*(us|usd|dollars?)?[\s$]*$", re.I)
+CURRENCY_WORDS = {"PESO": "MXN", "PESOS": "MXN", "MEXICAN PESO": "MXN", "MEXICAN PESOS": "MXN", "MX$": "MXN", "MX": "MXN",
+                  "EURO": "EUR", "EUROS": "EUR", "€": "EUR", "£": "GBP", "C$": "CAD", "CA$": "CAD",
+                  "CANADIAN DOLLARS": "CAD", "RMB": "CNY"}
+
+
+class NoRate(RuntimeError):
+    """No exchange rate could be had."""
+
+
+_rates = {}
+
+
+def _rate(code, day):
+    """(US dollars for one of `code`, the day of that rate) for `day`
+    (YYYY-MM-DD; a day still to come is today). The day is '' for a ROUGH one."""
+    today = dg._now().astimezone(dg.TZ).strftime("%Y-%m-%d")
+    day = min(day, today)
+    if (code, day) in _rates:
+        return _rates[(code, day)]
+    low = code.lower()
+    for url, pick, of in (
+            ("https://api.frankfurter.dev/v1/%s?base=%s&symbols=USD" % (day, code), lambda d: d["rates"]["USD"], day),
+            ("https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@%s/v1/currencies/%s.min.json" % (day, low),
+             lambda d: d[low]["usd"], day),
+            ("https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/%s.min.json" % low,
+             lambda d: d[low]["usd"], today)):
+        try:
+            resp = requests.get(url, timeout=10)
+            if resp.status_code != 200:
+                continue
+            rate = float(pick(resp.json()))
+            if rate > 0:
+                _rates[(code, day)] = (rate, of)
+                return rate, of
+        except (requests.RequestException, ValueError, KeyError, TypeError) as e:
+            print("receipts: no %s rate from %s: %s" % (code, url.split("/")[2], e))
+    if code in ROUGH:
+        return ROUGH[code], ""
+    raise NoRate("the exchange rate for %s couldn't be looked up" % code)
+
+
+def _mail_day(m):
+    return datetime.datetime.fromtimestamp((m.get("internalDate") or 0) / 1000 or time.time(), dg.TZ).strftime("%Y-%m-%d")
+
+
+def _in_dollars(got, day):
+    """The read with every amount in US dollars, and `foreign` {currency,
+    total, rate, day} when it was not. `day`: the email's, or the photo's, for
+    a receipt that shows no date."""
+    code = str((got or {}).get("currency") or "").strip().upper()
+    if not got or DOLLARS.match(code):
+        return got
+    code = CURRENCY_WORDS.get(code, code)
+    amounts = [got.get("total"), got.get("tax")] + [it.get("amount") for it in got.get("items") or []]
+    if not any(_cents(x) for x in amounts):
+        return got
+    if not re.match(r"^[A-Z]{3}$", code):
+        raise NoRate("what money it is in couldn't be told (%s)" % code[:20])
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", got.get("date") or ""):
+        day = got["date"]
+    rate, day = _rate(code, day)
+    usd = lambda x: round(_cents(x) * rate) / 100
+    out = dict(got, tax=usd(got.get("tax")), total=usd(got.get("total")),
+               items=[dict(it, amount=usd(it.get("amount")), unit_price=usd(it.get("unit_price")))
+                      for it in got.get("items") or []],
+               foreign={"currency": code, "total": _cents(got.get("total")) / 100, "rate": rate, "day": day})
+    # Lines that made the total still make it: the cents rounding left over
+    # go on the largest, or a line for the difference would be added
+    # (lines_from).
+    if out["items"] and abs(_cents(got.get("total")) - _cents(got.get("tax"))
+                            - sum(_cents(it.get("amount")) for it in got["items"])) <= 2:
+        big = max(out["items"], key=lambda it: abs(_cents(it["amount"])))
+        left = _cents(out["total"]) - _cents(out["tax"]) - sum(_cents(it["amount"]) for it in out["items"])
+        one = big["unit_price"] == big["amount"]
+        big["amount"] = (_cents(big["amount"]) + left) / 100
+        if one:
+            big["unit_price"] = big["amount"]
+    return out
 
 
 def card_payment_mail(m):
@@ -1521,6 +1638,8 @@ def _save(db, m, got, jobs, extra=None, to_pay=False):
                                " ".join(x for x in [got.get("job_hint") or "", got.get("po") or ""] if x)),
         "updatedAt": dg._now().isoformat(),
     }
+    if got.get("foreign"):
+        fields["foreign"] = got["foreign"]
     snap = ref.get()
     joined = None
     if not snap.exists:
@@ -1530,7 +1649,7 @@ def _save(db, m, got, jobs, extra=None, to_pay=False):
         for s in db.collection("receipts").where("joinedIds", "array_contains", rid).limit(1).stream():
             ref, snap = s.reference, s
     if not snap.exists:
-        twin = _same_bill(db, fields, mail["subject"])
+        twin = _same_bill(db, fields, mail["subject"], str(m["id"]).startswith("photo-"))
         if twin is None:
             twin = _same_order(db, fields, mail["subject"])
             if twin is not None:
@@ -1565,6 +1684,8 @@ def _save(db, m, got, jobs, extra=None, to_pay=False):
             (len(lines) > len(have.get("lines") or []) and fields["docType"] != "shipping_notice")
         if not (have.get("splits") or []) and status in ("tosort", stages.RECEIPT_TO_PAY) and says_more:
             patch.update({k: v for k, v in fields.items() if k not in ("whose", "orderNo", "paid")})
+            if have.get("foreign") and "foreign" not in fields:
+                patch["foreign"] = None
             if m["threadId"]:
                 patch["link"] = gmail_link(m["threadId"])
         if status == stages.RECEIPT_TO_PAY:
@@ -1768,6 +1889,8 @@ def _read_patch(got, r):
     }
     if re.match(r"^\d{4}-\d{2}-\d{2}$", got.get("date") or ""):
         patch["date"] = got["date"]
+    if got.get("foreign") or r.get("foreign"):
+        patch["foreign"] = got.get("foreign")
     return patch
 
 
@@ -2135,19 +2258,48 @@ def _card_pair(f, subject, r, gap):
     return bool(have) and step not in have
 
 
-def _same_bill(db, f, subject=""):
+def _same_number(a, b):
+    """Whether two invoice numbers of one store are one number, printed long
+    and short: the stone yard's email says invoice 2623728, its paper slip
+    23728. The photo of the slip was a second receipt, and the mulch was on
+    the job twice (30 Dec 2026). Digits only, five of them at least. Only
+    asked of two receipts for the same amount within SLIP_DAYS."""
+    a, b = (re.sub(r"[^a-z0-9]", "", str(x or "").lower()) for x in (a, b))
+    short, full = sorted((a, b), key=len)
+    return short.isdigit() and full.isdigit() and len(short) >= 5 and full.endswith(short)
+
+
+SLIP_DAYS = 3
+
+
+def _slip_of(f, photo, r):
+    """Whether one of these is a photo of the paper slip and the other the
+    store's email of the same sale, when the slip shows no number to go by:
+    the same day and the same goods, line for line (the store and the total
+    are asked by _same_bill). An email that has had its photo takes no
+    second one: that is another sale of the same thing."""
+    pics = [str((x or {}).get("id") or "").startswith("photo-") for x in r.get("mail") or []]
+    if not pics or any(pics) == photo or (any(pics) and not all(pics)):
+        return False
+    goods = goods_of(f.get("lines"))
+    return bool(goods) and f.get("date") == r.get("date") and goods == goods_of(r.get("lines")) \
+        and _names_meet(f.get("lines"), r.get("lines"))
+
+
+def _same_bill(db, f, subject="", photo=False):
     """The receipt this one is the same cost as, or None.
 
     A bill and then the receipt for paying it are one cost, but they rarely
     share an order number: the bill often has none, the payment names the
     invoice. Same store, same amount, within two weeks, and no order numbers
     that disagree -- and then one of these:
-      - the same order / invoice number;
+      - the same order / invoice number (_same_number: the slip's short one too);
       - one is a bill not yet paid and the other the payment (an invoice
         then its receipt), whichever came first;
       - both are bills not yet paid and say the same due date (the bill,
         then its "3 days overdue" reminder);
-      - both are records of paying, and they are one payment (_told_twice).
+      - both are records of paying, and they are one payment (_told_twice);
+      - one is a photo of the slip and the other the store's email (_slip_of).
     A monthly bill a month later is not the same bill, nor is next week's
     bill of the same amount (a different due date).
 
@@ -2185,7 +2337,7 @@ def _same_bill(db, f, subject=""):
             continue
         num, theirs = _norm(f.get("orderNo")), _norm(r.get("orderNo"))
         if num and theirs:
-            if num != theirs:
+            if num != theirs and not (gap <= SLIP_DAYS and _same_number(num, theirs)):
                 continue
             return s
         was_paid = _is_payment(r)
@@ -2197,7 +2349,8 @@ def _same_bill(db, f, subject=""):
         # Two unsorted ones with nothing to tell them apart (the rule before):
         # the same cost read twice.
         both_new = r.get("status") == "new" and not r.get("splits") and paid == was_paid and             r.get("docType") == f.get("docType") and not paid
-        if not (bill_then_payment or same_due or both_new or (paid and was_paid and _told_twice(f, r))):
+        if not (bill_then_payment or same_due or both_new or (paid and was_paid and _told_twice(f, r))
+                or _slip_of(f, photo, r)):
             continue
         if best is None or str(r.get("date") or "") < str((best.to_dict() or {}).get("date") or ""):
             best = s
@@ -2578,9 +2731,10 @@ def sender_key(from_header):
 def says_money(m):
     """Whether an email says by itself that money moved or a bill came: its
     subject calls it paid, a receipt or an invoice, it carries a PDF, or its
-    first words name an amount."""
+    first words name an amount or say something was charged."""
     subject = m.get("subject") or ""
     return bool(PAID_SIGN.search(subject) or THE_RECEIPT.search(subject) or pdf_files(m)
+                or CHARGED.search(subject) or CHARGED.search(m.get("snippet") or "")
                 or _money_in({"subject": subject, "snippet": m.get("snippet")}))
 
 
@@ -2730,6 +2884,11 @@ def _qb_failed(have, now, error, by_hand=False):
     return out
 
 
+def _printed(f):
+    """" (10,090.00 MXN as printed, ...)" for a receipt in other money, else ''."""
+    return " (about; %s %s as printed)" % ("{:,.2f}".format(f.get("total") or 0), f.get("currency")) if f else ""
+
+
 def forward_to_qb(db, rid, raw=None, mime=None, by_hand=False):
     """Email the receipt's photo to QuickBooks. Writes the outcome on the
     receipt (qbForward) and returns it."""
@@ -2766,7 +2925,7 @@ def forward_to_qb(db, rid, raw=None, mime=None, by_hand=False):
         msg["Subject"] = "Receipt: %s%s" % (vendor, (" " + money) if money else "")
         lines = ["Receipt photo sent in to YD Job Hub.", "", "Vendor: " + vendor]
         if money:
-            lines.append("Total: " + money)
+            lines.append("Total: " + money + _printed(r.get("foreign")))
         if r.get("date"):
             lines.append("Date: " + str(r["date"])[:10])
         # A vehicle's service: the truck and what its odometer said. Once
@@ -3501,6 +3660,10 @@ def from_photo(client, body, uid, who, owner=False, again=None):
     usage = types_usage(used)
     if err or not got:
         return {"error": "The receipt couldn't be read (%s) — try a clearer photo" % (err or "no answer")}, usage
+    try:
+        got = _in_dollars(got, _mail_day(m))
+    except NoRate as e:
+        return {"error": "The receipt couldn't be read: %s" % e}, usage
     if not got.get("is_purchase"):
         return {"error": "That doesn't look like a receipt", "refused": REFUSED_NOT_RECEIPT}, usage
     # Nothing charged is no receipt (zero_amount; Jonah, 26 Oct 2026).
@@ -3596,6 +3759,13 @@ def from_photo(client, body, uid, who, owner=False, again=None):
         sent_for.pop("problem", "")
         db.collection("receipts").document(rid).set({"photoKey": key}, merge=True)
         have = (db.collection("receipts").document(rid).get().to_dict() or {})
+        # The picture is kept with it, so what was joined can be looked at.
+        # (A photo read late brings its own: receiptphotos.read_kept.)
+        if have and not again and not have.get("photoPath") and not have.get("pulled"):
+            try:
+                db.collection("receipts").document(rid).set({"photoPath": keep_photo(rid, raw, mime)}, merge=True)
+            except Exception as err:                    # noqa: BLE001
+                print("receipts: photo %s not kept: %s" % (rid, err))
         if have and stages.receipt_status(have) == "tosort" and not have.get("splits") and not have.get("sentFor"):
             auto["why"] = "this photo matched a receipt already here — check where it goes"
             patch = {"sentFor": sent_for, "auto": auto}
@@ -4133,16 +4303,20 @@ def _skipped_back(db, st):
     """Once ever: what by_code skipped before it asked says_money, onto the
     read-again list -- every sender's, since a written-off sender shows
     nowhere. YD's own sales stay skipped. settings/receipts.skippedBackAt says
-    it is done. Returns how many; `st` gets them, for this run's _queue_again."""
-    if st.get("skippedBackAt"):
+    it is done -- and skippedBack2At that it was done again once says_money
+    knew "USD 2.10" and "you were charged" (30 Dec 2026). Returns how many; `st` gets them, for this run's _queue_again."""
+    if st.get("skippedBackAt") and st.get("skippedBack2At"):
         return 0
     docs = db.collection("receiptMail").where("outcome", "==", "not_purchase") \
         .where("byCode", "==", True).limit(SKIPPED_MAX).stream()
-    ids = [s.id for s in docs if not OWN_SALES.search((s.to_dict() or {}).get("subject") or "")]
+    # (againAt: read again already, and judged by Claude then.)
+    ids = [s.id for s in docs if not (s.to_dict() or {}).get("againAt")
+           and not OWN_SALES.search((s.to_dict() or {}).get("subject") or "")]
     back = [m["id"] for m in _open_all(ids) if says_money(m)]
     st["readAgain"] = list(st.get("readAgain") or []) + back
     db.collection("settings").document("receipts").set(
-        dict({"skippedBackAt": dg._now().isoformat(), "skippedBack": len(back)},
+        dict({"skippedBackAt": st.get("skippedBackAt") or dg._now().isoformat(),
+              "skippedBack2At": dg._now().isoformat(), "skippedBack": len(back)},
              **({"readAgain": firestore.ArrayUnion(back)} if back else {})), merge=True)
     return len(back)
 
@@ -4241,6 +4415,12 @@ def run(client, manual=False):
         # reads its own (`pulled`).
         ids += [s.id for s in db.collection("receiptMail").where("outcome", "==", "queued").limit(MAX_LIST).stream()
                 if s.id not in ids and not (s.to_dict() or {}).get("pulled")]
+        # And one whose read failed: older than the search looks, it had one
+        # try and was never read again.
+        if reading:
+            ids += [s.id for s in db.collection("receiptMail").where("outcome", "==", "error").limit(MAX_LIST).stream()
+                    if s.id not in ids and not (s.to_dict() or {}).get("pulled")
+                    and ((s.to_dict() or {}).get("tries") or 0) < MAX_TRIES]
         done = {s.id: (s.to_dict() or {})
                 for s in db.get_all([db.collection("receiptMail").document(i) for i in ids]) if s.exists}
         # Already judged to be a purchase, but not yet read (the run's limit),
