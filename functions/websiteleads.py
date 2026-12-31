@@ -248,6 +248,21 @@ STRONG = (
      _rx(r"built (my|this|our) (tool|app|software|platform)|\bfree trial\b"
          r"|(made|recorded) (you )?a (quick |short |personali[sz]ed |custom )?video (for you|about your (business|website|company)"
          r"|showing (how )?(your|you) (business|could|can|are))")),
+    # Video ads made for the business (Jonah, 30 Dec 2026, after one came in as
+    # a lead: "website form is spam"). Weight 3, so never enough alone. Only a
+    # seller's own offer counts: customers write "give me your website", "when
+    # did you last post a video? I want to see walls", "saw your video ad".
+    (3, "it sells videos or ads for your business",
+     _rx(r"\b(when did you last post|last time you posted) (a |an |any )?(new )?(videos?|reels?|ads?) (of|for|about) your "
+         r"(business|company)\b"
+         r"|\b(i|we)( can|'ll| will| could|'d love to|'d like to)? (make|create|made|produce|edit) (you )?"
+         r"((a|an|some|short|free|custom|promo|two|three|\d+|15-second|30-second) )*"
+         r"(video (ads?|commercials?)|(videos|reels|commercials) for ((local|small) )?"
+         r"(your (business|company|brand)|businesses|contractors|landscapers))\b"
+         r"|\b(you get|get you|you'll get|you will get) ((a|an|two|three|\d+|free|custom|short) )+(video ads?|promo videos?)\b"
+         r"|\bvideo ads for your (\w+ )?(business|company|brand)\b[^.?!\n]{0,20}\bdone for you\b"
+         r"|\b(turn|turns) your (job |project )?photos into (short )?(videos?|reels?|ads?|video ads?)\b"
+         r"|\b(enter|paste|type in|drop in) your (website|url|web address)\b[^.?!\n]{0,30}\b(and|to) (you )?(get|see)\b")),
     # Systems and apps sold by the month (Jonah, 2 Dec 2026, after one selling
     # a lead finder came in as a lead: "people attempting to sell systems").
     # The words of a product's sign-up page: "plans start at $20", "try it
@@ -440,7 +455,7 @@ def pitch_why(reasons, judged=""):
 JUDGE_WAIT_S = 15
 JUDGE_SYSTEM = """You read one message sent through the contact form on the website of YD Exterior \
 Visions, a landscaping, hardscaping and snow removal company near Madison, Wisconsin. Decide one thing: \
-is the person SELLING something to YD -- marketing, SEO, Google reviews, websites, leads, software, \
+is the person SELLING something to YD -- marketing, video ads, SEO, Google reviews, websites, leads, software, \
 financing or payment processing for YD, a listing in a directory, catalogue or marketplace (free ones too), \
 a partner or referral program, a lead broker's offer to send YD clients, cleaning, insurance, \
 staffing, supplies -- or is it anyone else?
