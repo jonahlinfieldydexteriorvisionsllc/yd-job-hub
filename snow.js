@@ -377,6 +377,7 @@
           esc(addressShown(a)) +
           '<span class="snow-go">open in maps</span>' +
         '</a>' +
+        contactHtml(id) +
         (a.areaNotes ? '<div class="snow-notes">' + esc(a.areaNotes) + '</div>' : '') +
         // The property's bird's-eye map (snowmap.js): draw, open, or check Claude's draft.
         (window.YDSnowMap ? YDSnowMap.cardLine(id, a) : '') +
@@ -425,6 +426,7 @@
   // run is going are picked up by one more run when it finishes.
   let pricingRun = null;      // the fetch under way, if any
   let pricingAgain = false;   // asked for again while it was running
+  const readEmpty = {};       // account -> read, and it has no private half
   function loadPricing() {
     if (!seesSnowPrices() || !window.YDDb) return;
     if (pricingRun) { pricingAgain = true; return; }
@@ -434,13 +436,13 @@
     const key = authKey;
     pricingRun = Promise.all(ids.map(id =>
       Promise.resolve(window.YDDb.get('snowAccounts/' + id + '/private', PRICING_DOC))
-        .then(d => { if (d && authKey === key) pricing[id] = d; },
+        .then(d => { if (authKey !== key) return; if (d) pricing[id] = d; else readEmpty[id] = true; },
               () => { /* not permitted, or offline -- leave prices blank */ })))
       .then(() => {
         pricingRun = null;
         const again = pricingAgain;
         pricingAgain = false;
-        if (authKey === key) render();
+        if (authKey === key) { render(); document.dispatchEvent(new CustomEvent('yd-snow-pricing')); }
         if (again) loadPricing();
       });
   }
@@ -462,7 +464,80 @@
     }));
   }
 
+  // ---------------------------------------------------- reaching the customer
+  //
+  // Jonah (31 Dec 2026): "make client contact info available for [the crew
+  // lead] on job hub for all clients." The Customers tab had it; a snow
+  // property's card and its stop during a storm did not, which is where it
+  // is wanted. From the account's private half, else the customer record it
+  // is tied to. Whoever may read neither gets nothing (firestore.rules).
+  function contactOf(id) {
+    const p = pricing[id] || {}, a = accounts[id] || {};
+    const c = (a.customerId && window.YDCustomers && ydCan('contacts', 'see') && YDCustomers.all()[a.customerId]) || {};
+    const s = v => String(v == null ? '' : v).trim();
+    const phones = [p.phone, p.phone2, c.mobile, c.phone].map(s).filter(Boolean);
+    const seen = {};
+    return {
+      phones: phones.filter(x => { const k = x.replace(/\D/g, '').slice(-10); return k.length >= 7 && !seen[k] && (seen[k] = true); }).slice(0, 2),
+      email: s(p.email) || s(c.email),
+    };
+  }
+  function contactHtml(id) {
+    const c = contactOf(id);
+    if (!c.phones.length && !c.email) return '';
+    return '<div class="snow-contact">' +
+      c.phones.map(p => '<a class="btn btn-sm" href="tel:' + esc(p.replace(/[^0-9+]/g, '')) + '">📞 ' + esc(p) + '</a>').join('') +
+      (c.phones[0] ? '<a class="btn btn-sm" href="sms:' + esc(c.phones[0].replace(/[^0-9+]/g, '')) + '">💬 Text</a>' : '') +
+      (c.email ? '<a class="btn btn-sm" href="mailto:' + esc(c.email.split(/[,;\s]+/)[0]) + '">✉️ ' + esc(c.email) + '</a>' : '') +
+    '</div>';
+  }
+
+  // One email to every snow customer (Jonah, 31 Dec 2026: "one click on the
+  // snow tab and it opens a draft in gmail with every snow client on bcc").
+  // Every active account's email, once each, on BCC so nobody sees anybody
+  // else's. One whose service has ended -- on hold to the end of the season
+  // -- is left out, and said. A computer opens Gmail itself on the account
+  // signed in here; a phone hands it to its mail app. Nothing is sent.
+  const mails = () => seesSnowPrices();
+  function mailList() {
+    const out = { to: [], none: [], ended: [], waiting: 0 };
+    const now = new Date(), two = n => String(n).padStart(2, '0');
+    const t = now.getFullYear() + '-' + two(now.getMonth() + 1) + '-' + two(now.getDate());
+    // The end of this winter: 1 April, next year's once this one's has gone.
+    const spring = (t.slice(5) < '04-01' ? now.getFullYear() : now.getFullYear() + 1) + '-04-01';
+    Object.keys(accounts).forEach(id => {
+      const a = accounts[id];
+      if (!a || a.active === false) return;
+      if ((Array.isArray(a.vacationHolds) ? a.vacationHolds : []).some(h => h && h.from <= t && h.to >= spring)) { out.ended.push(a.name || id); return; }
+      if (!pricing[id] && !readEmpty[id] && !contactOf(id).email) { out.waiting++; return; }
+      const list = contactOf(id).email.toLowerCase().split(/[,;\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+      if (!list.length) out.none.push(a.name || id);
+      list.forEach(e => { if (out.to.indexOf(e) === -1) out.to.push(e); });
+    });
+    return out;
+  }
+  window.snowEmailAll = function () {
+    if (!mails()) return;
+    const m = mailList();
+    // Never a list with somebody quietly missing.
+    if (m.waiting) { loadPricing(); showToast('Still reading ' + m.waiting + ' customer' + (m.waiting === 1 ? '’s' : 's’') + ' email — try again in a moment'); return; }
+    if (!m.to.length) { showToast('No snow customer has an email yet'); return; }
+    const me = (window.YDAuth && YDAuth.user && YDAuth.user.email) || '';
+    const phone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    if (phone) location.href = 'mailto:?bcc=' + m.to.map(encodeURIComponent).join(',');
+    else {
+      const w = window.open('https://mail.google.com/mail/?' + (me ? 'authuser=' + encodeURIComponent(me) + '&' : '') +
+        'view=cm&fs=1&tf=1&bcc=' + encodeURIComponent(m.to.join(',')), '_blank');
+      if (!w) { showToast('The browser stopped the new tab — allow pop-ups for Job Hub, then try again', 7000); return; }
+      try { w.opener = null; } catch (e) { /* Gmail's tab, not ours */ }
+    }
+    showToast('Email opened with ' + m.to.length + ' on BCC' +
+      (m.none.length ? ' · no email for ' + m.none.join(', ') : '') +
+      (m.ended.length ? ' · left out, service ended: ' + m.ended.join(', ') : ''), 9000);
+  };
+
   window.YDSnow = {
+    contactHtml: contactHtml, mails: mails, mailList: mailList,
     accounts: () => accounts,
     pricing: () => pricing,
     refreshPricing,
@@ -1257,5 +1332,7 @@
     const add = document.getElementById('snowAddBtn');
     // A new account is mostly its prices: the same rule as Edit.
     if (add) add.hidden = !(ydCan('snow', 'change') && seesSnowPrices());
+    const mail = document.getElementById('snowMailBtn');
+    if (mail) mail.hidden = !mails();
   });
 })();

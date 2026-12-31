@@ -554,6 +554,11 @@
     ['shop', /\b(?:shop|yard work|the yard)\b/i],
   ];
   const DOCTOR_WORDS = /\b(doctor|dentist|dental|clinic|chiropract\w*|orthodont\w*|optometr\w*|dermatolog\w*|physical therapy|check-?up|physical)\b|\bdr\.\s/i;
+  // Physical therapy, as he writes it: "PT", "Post op PT", "PT Check up"
+  // (Jonah, 31 Dec 2026: "change all my PT appointments on calendar to the
+  // color yellow as they are doctors appointments"). Capitals only: "pt 2"
+  // is part two. functions/reminders.py PT_WORDS: the same.
+  const PT_WORDS = /\bPT\b|\b[Pp]hysio(?:therap(?:y|ist))?\b/;
   function byWords(title, list) {
     title = title || '';
     for (const [id, how] of list || WORDS) {
@@ -582,7 +587,7 @@
       const guess = byWords(title);
       return boardOffers(board, guess) ? guess : '';
     }
-    const guess = kind === 'personal' ? (isCall(title) ? 'phone' : DOCTOR_WORDS.test(title) ? 'doctor' : 'personal')
+    const guess = kind === 'personal' ? (isCall(title) ? 'phone' : DOCTOR_WORDS.test(title) || PT_WORDS.test(title) ? 'doctor' : 'personal')
       : kind === 'crew' ? byWords(title, CREW_WORDS) || 'crew'
       : byWords(title) || BY_CALENDAR[kind] || '';
     return onCalendar(cal, guess);

@@ -84,14 +84,25 @@
   // The order set by hand on the Snow tab's route bar (snowroute.js), kept in
   // settings/snow.routeOrder: a list of account ids. Empty: worked out.
   let routeOrder = [];
+  let routeOrderSaid = { by: '', at: '' };     // who set it, and when
+  // Anyone working the route may put its stops in another order, the crew
+  // too (Jonah, 31 Dec 2026: "make it so crew can drag and rearrange route
+  // in snow"). The yard and everything else about it stay Snow change.
+  const ordersRoute = () => {
+    const a = window.YDAuth || {};
+    return ydCan('snow', 'change') || (a.mode === 'cloud' && !!a.user && ['owner', 'admin', 'crew'].indexOf(a.role) !== -1);
+  };
+  let routeReadAt = 0;
 
   async function loadStartPoint() {
+    routeReadAt = Date.now();
     try {
       const s = await window.YDDb.get('settings', 'snow');
       if (s && s.startLat != null) {
         startPoint = { lat: s.startLat, lng: s.startLng, label: s.startAddress || 'yard' };
       }
       routeOrder = s && Array.isArray(s.routeOrder) ? s.routeOrder.filter(x => typeof x === 'string') : [];
+      routeOrderSaid = { by: String((s && s.routeOrderBy) || '').slice(0, 30), at: String((s && s.routeOrderAt) || '') };
       document.dispatchEvent(new CustomEvent('yd-route-order'));
     } catch (e) { /* keep the fallback */ }
     const el = document.getElementById('snowStartPoint');
@@ -265,7 +276,13 @@
   function watchSnowTab() {
     const p = document.getElementById('panel-snow');
     if (!p || typeof MutationObserver !== 'function') return;
-    new MutationObserver(() => { if (scrollWanted && storm) showCurrent(sortedStops()); })
+    new MutationObserver(() => {
+      if (scrollWanted && storm) showCurrent(sortedStops());
+      // Someone else may have put the route in another order since this
+      // phone read it: read again as the tab is opened.
+      if (!storm && window.YDDb && window.YDAuth && YDAuth.user && p.classList.contains('active') &&
+          Date.now() - routeReadAt > 30000) loadStartPoint();
+    })
       .observe(p, { attributes: true, attributeFilter: ['class'] });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchSnowTab);
@@ -319,6 +336,8 @@
     const accountsWrap = document.getElementById('snowAccountsWrap');
     const startBtn = document.getElementById('stormStartBtn');
     if (!wrap) return;
+    // Not under a stop being dragged: drawn once it is let go.
+    if (window.YDDragOrder && YDDragOrder.active('storm')) { renderWaiting = true; return; }
     renderLast();
 
     // Running storms is Snow; closing one and working out the bills is
@@ -381,6 +400,7 @@
             (openStop ? '<span class="storm-onsite">on site at ' + esc(accountFor(openStop).name) + '</span>' : '') +
           '</div>' +
           clockBackHtml(list) +
+          clockHtml() +
           // The Go back box: just above the stop being worked (or the next
           // one), where the list is brought to (showCurrent); at the top when
           // there is none.
@@ -389,7 +409,7 @@
           // Numbered by place in the list, not by `order`: a visit put in
           // between two stops (Go back next) is given an order between theirs.
           (ordering
-            ? list.map((s, i) => reorderRow(s, list[i - 1], list[i + 1], i + 1)).join('') +
+            ? '<div data-drag-list="storm">' + list.map((s, i) => reorderRow(s, list[i - 1], list[i + 1], i + 1)).join('') + '</div>' +
               // A Done at the foot as well: a long route is scrolled through.
               '<div class="stop-order stop-order-end"><button type="button" class="btn btn-filled stop-order-btn" onclick="stopReorder(false)">✓ Done reordering</button></div>'
             : list.map((s, i) => (s === cur ? goBackHtml(list) : '') + renderStop(s, next && next.id, i + 1)).join('')) +
@@ -399,10 +419,11 @@
           // The end of the night, well apart from the last stop's buttons and
           // each on its own row: a thumb reaching for that stop's Depart must
           // not land on Close.
-          (runs || bills || extras ? '<div class="storm-end">' +
+          (runs || bills || extras || mails() ? '<div class="storm-end">' +
             (extras ? '<div class="storm-end-row"><button class="btn btn-sm storm-end-btn" onclick="snowStopped()">Snow stopped? Take off the ' +
               extras + ' visit' + (extras === 1 ? '' : 's') + ' nobody has started</button></div>' : '') +
             (runs ? '<div class="storm-end-row"><button class="btn btn-sm" onclick="addStormStop()">+ Add a stop</button></div>' : '') +
+            (mails() ? '<div class="storm-end-row"><button class="btn btn-sm" onclick="snowEmailAll()">✉️ Email every snow customer</button></div>' : '') +
             (bills ? '<div class="storm-end-row"><button class="btn btn-filled storm-end-btn" onclick="closeStorm()">Close storm &amp; work out billing</button></div>' : '') +
             (runs ? '<div class="storm-end-row"><button class="btn btn-danger btn-sm" onclick="abandonStorm()">Abandon</button></div>' : '') +
             '</div>' : '') +
@@ -415,6 +436,38 @@
     if (scrollWanted) showCurrent(list);
     if (!sinceTimer) sinceTimer = setInterval(freshenSince, 60000);
   }
+
+  // This person's own clock, where they are working (Jonah, 31 Dec 2026:
+  // "add pause button like work shifts to snow shift"): Pause and Back on
+  // without leaving the route. The Clock tab's own buttons and reasons.
+  let pauseAsk = false;
+  const mails = () => typeof window.snowEmailAll === 'function' && window.YDSnow && YDSnow.mails && YDSnow.mails();
+  function clockHtml() {
+    const c = window.YDClock && YDClock.mine && YDClock.pauseReasons ? YDClock.mine().shift : null;
+    if (!c || c.leaving || !c.canPause || (c.kind !== 'storm' && c.kind !== 'snow')) { pauseAsk = false; return ''; }
+    const id = safeId(c.id);
+    if (c.paused) {
+      pauseAsk = false;
+      return '<div class="storm-clock paused"><span>⏸ <b>Paused</b> — ' + esc(c.paused) + '. Still paid.</span>' +
+        '<button type="button" class="btn btn-filled" onclick="stormResume(\'' + id + '\')">▶ Back on</button></div>';
+    }
+    if (pauseAsk) {
+      return '<div class="storm-clock asking"><span><b>Pause for what?</b> Still paid, the customer isn’t charged.</span><div class="storm-clock-why">' +
+        YDClock.pauseReasons.map((r, i) => '<button type="button" class="btn" onclick="stormPauseFor(\'' + id + '\',' + i + ')">' + esc(r) + '</button>').join('') +
+        '<button type="button" class="btn" onclick="stormPause(false)">Never mind</button></div></div>';
+    }
+    return '<div class="storm-clock"><span>⏱ On the clock' + (c.inWords ? ' — ' + esc(c.inWords) : '') + '</span>' +
+      '<button type="button" class="btn btn-accent" onclick="stormPause(true)">⏸ Pause</button></div>';
+  }
+  window.stormPause = function (on) { pauseAsk = !!on; render(); };
+  window.stormPauseFor = async function (id, i) {
+    const why = (window.YDClock && YDClock.pauseReasons || [])[i];
+    pauseAsk = false;
+    render();
+    if (why) await pauseClock(id, why);
+    render();
+  };
+  window.stormResume = function (id) { resumeClock(id); render(); };
 
   // ------------------------------------------------ going back during a storm
   //
@@ -882,7 +935,7 @@
   function orderBarHtml(movable, on) {
     if (on) {
       return '<div class="stop-order on" role="group" aria-label="Reorder stops">' +
-        '<span class="stop-order-say">Tap ▲ ▼ to move a stop. Ones already started stay where they are.</span>' +
+        '<span class="stop-order-say">Drag <b aria-hidden="true">⠿</b> to move a stop, or tap ▲ ▼. Ones already started stay where they are.</span>' +
         '<button type="button" class="btn btn-filled btn-sm stop-order-btn" onclick="stopReorder(false)">✓ Done</button>' +
       '</div>';
     }
@@ -912,7 +965,8 @@
         'onclick="moveStop(\'' + sid + '\',' + delta + ')" aria-label="Move ' + esc(name) + ' ' + word + '"' +
         (movesFree(next) ? '' : ' class="stop-move-held" aria-disabled="true" title="' + esc(heldWords(next)) + '"') +
         '>' + sign + '</button>';
-    return '<div class="stop ' + state + ' stop-ro" id="stop-' + sid + '">' +
+    return '<div class="stop ' + state + ' stop-ro" id="stop-' + sid + '"' + (moves ? ' data-drag-row="' + sid + '"' : '') + '>' +
+      (moves ? '<span class="drag-grip" data-drag-grip title="Drag to move" aria-hidden="true">⠿</span>' : '<span class="drag-grip none" aria-hidden="true"></span>') +
       '<span class="stop-num">' + place + '</span>' +
       '<span class="stop-ro-main"><span class="stop-ro-name">' + esc(name) +
           (pass > 1 ? ' <small>pass ' + pass + '</small>' : '') + '</span>' +
@@ -966,9 +1020,16 @@
     }
 
     let actions;
-    if (s.skipped) {
+    if (s.skipped && fixing === s.id && s.skipReason === ALREADY_CLEARED) {
+      actions = '<div class="stop-times-fix"><label>Got there<input type="time" id="st-tin-' + sid + '" value="' +
+          esc(drafts['st-tin-' + sid] != null ? drafts['st-tin-' + sid] : hm(s.arrivedAt || s.skippedAt)) + '" oninput="stepperTyped(this)"></label></div>' +
+        '<div class="hint">Their trip charge says this time.</div>' +
+        '<button class="btn btn-filled btn-sm" onclick="saveClearedTime(\'' + sid + '\')">Save</button>' +
+        '<button class="btn btn-sm" onclick="cancelFix()">Cancel</button>';
+    } else if (s.skipped) {
       actions = '<button class="btn btn-sm" onclick="unskipStop(\'' + sid + '\')">' +
-        (s.skipReason === ALREADY_CLEARED ? 'Undo — it wasn’t already cleared' : 'Undo skip') + '</button>';
+        (s.skipReason === ALREADY_CLEARED ? 'Undo — it wasn’t already cleared' : 'Undo skip') + '</button>' +
+        (s.skipReason === ALREADY_CLEARED ? '<button class="btn btn-sm" onclick="fixStop(\'' + sid + '\')">✏️ Fix the time</button>' : '');
     } else if (!s.arrivedAt) {
       actions = skipping === s.id ? skipChoices(sid)
         : '<button class="btn-stop arrive" onclick="arriveStop(\'' + sid + '\')">Arrive</button>' +
@@ -996,6 +1057,7 @@
       // Departed with the wrong number in a box: put right while the storm
       // is still open (once it is closed, the bill is the office's).
       actions =
+        timesPart(sid, s) +
         visitKindPart(sid, s, a) +
         inchesPart(sid, s, a) +
         saltPart(sid, s, a) +
@@ -1010,7 +1072,7 @@
             (sortedStops().indexOf(waiting) + 1) + '</button>'
         : '<button class="btn btn-sm" onclick="goBack(\'' + safeId(s.accountId) + '\',\'next\')">↩ Go back here next</button>' +
           '<button class="btn btn-sm" onclick="goBack(\'' + safeId(s.accountId) + '\',\'end\')">Another visit at the end</button>') +
-        '<button class="btn btn-sm" onclick="fixStop(\'' + sid + '\')">✏️ Fix the numbers</button>';
+        '<button class="btn btn-sm" onclick="fixStop(\'' + sid + '\')">✏️ Fix the times or numbers</button>';
     }
 
     const headInner = num1 +
@@ -1037,6 +1099,9 @@
       head +
       (addr ? '<div class="stop-addr">' + esc(addr) + '</div>' : '') +
       (dirUrl ? '<a class="stop-dir" href="' + esc(dirUrl) + '" target="_blank" rel="noopener">🧭 Directions</a>' : '') +
+      // The customer's phone and email, for whoever may see them (the crew
+      // lead: "is it all right to move your car?").
+      (window.YDSnow && YDSnow.contactHtml ? YDSnow.contactHtml(s.accountId) : '') +
       // Who put a going back in, and when -- a second truck sees why its
       // next stop changed.
       (isWaiting(s) && s.addedAt ? '<div class="stop-times">↩ Put in' + (s.addedByName ? ' by ' + esc(s.addedByName) : '') +
@@ -1050,7 +1115,9 @@
           (s.saltOnly ? ' · salt only' : '') +
           (num(s.inchesCleared, null) != null ? ' · ' + num(s.inchesCleared, 0) + '"' : '') +
           (saltWords(s) ? ' · ' + saltWords(s) : '') +
-          (s.fixedAt ? ' · fixed' : '') : '') +
+          (s.fixedAt ? ' · fixed' : '') +
+          // The times as they were tapped, once they have been put right.
+          (s.tappedIn || s.tappedOut ? '<br><span class="muted">tapped in ' + clockTime(s.tappedIn || s.arrivedAt) + ', out ' + clockTime(s.tappedOut || s.departedAt) + '</span>' : '') : '') +
         '</div>' : '') +
       (s.skipped ? '<div class="stop-times">' + (s.skipReason === ALREADY_CLEARED
         ? '🚗 Already cleared when the crew got there' + (s.skippedAt ? ' (' + clockTime(s.skippedAt) + ')' : '') + ' — trip charge'
@@ -1096,7 +1163,7 @@
     if (!quiet) render();
     const stormId = storm.id, s = Object.assign({}, stops[id]);
     writeSoon(window.YDDb.put('storms/' + stormId + '/stops', id, patch), 'stop update',
-      patch.departedAt ? () => missedVisit(stormId, s, patch) : null);
+      patch.departedAt && !patch.fixedAt ? () => missedVisit(stormId, s, patch) : null);
   }
   // A Depart that reached the server only after the storm was closed (made
   // with no signal, the owner closing meanwhile): refused, the visit was
@@ -1306,26 +1373,127 @@
     render();
   };
 
+  // ------------------------------------------------------ putting times right
+  //
+  // Jonah (31 Dec 2026): "make it so times can be adjusted for houses on snow
+  // route after theyve been completed in case crew got times wrong." On the
+  // first real storm two stops read ten seconds long -- Arrive and Depart
+  // tapped one after the other on the way out -- and time on site is what an
+  // hourly customer pays for, and the arrival what every bill says.
+  // A time box holds hours and minutes only. The day is worked out: the
+  // arrival is the one nearest the time it replaces (a storm runs past
+  // midnight), and the leaving the first such time after it.
+  const LONGEST_VISIT_MS = 12 * 3600e3;
+  function hm(iso) {
+    const d = new Date(iso || '');
+    return isNaN(d) ? '' : two(d.getHours()) + ':' + two(d.getMinutes());
+  }
+  function atDay(hhmm, ref, plus) {
+    const m = /^(\d{1,2}):(\d{2})/.exec(hhmm || '');
+    if (!m || +m[1] > 23 || +m[2] > 59) return null;
+    const d = new Date(ref);
+    // Local parts, so a clock change overnight does not move it an hour.
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate() + (plus || 0), +m[1], +m[2]);
+  }
+  function nearest(hhmm, refIso) {
+    const ref = Date.parse(refIso);
+    if (!isFinite(ref)) return null;
+    let best = null;
+    [-1, 0, 1].forEach(p => {
+      const d = atDay(hhmm, ref, p);
+      if (d && (!best || Math.abs(d - ref) < Math.abs(best - ref))) best = d;
+    });
+    return best;
+  }
+  // What the two boxes say for a visit that was `wasIn` to `wasOut`:
+  // { in, out, moved } or { error }. A box left as it was keeps its seconds.
+  function spanFrom(inHm, outHm, wasIn, wasOut) {
+    if (!String(inHm || '').trim() || !String(outHm || '').trim()) return { error: 'Put in both times' };
+    const sameIn = inHm === hm(wasIn), sameOut = outHm === hm(wasOut);
+    if (sameIn && sameOut) return { in: wasIn, out: wasOut, moved: false };
+    const a = sameIn ? new Date(wasIn) : nearest(inHm, wasIn);
+    if (!a || isNaN(a)) return { error: 'Those times could not be read' };
+    let b = sameOut ? new Date(wasOut) : null;
+    if (!b || b <= a) {
+      b = atDay(outHm, a, 0);
+      // The same minute they got there: in and out, not a day later.
+      if (b && outHm === hm(a)) b = new Date(+a);
+      else if (b && b <= a) b = atDay(outHm, a, 1);
+    }
+    if (!b || isNaN(b)) return { error: 'Those times could not be read' };
+    if (b - a > LONGEST_VISIT_MS) return { error: 'Check the times — they left after they got there, and within 12 hours' };
+    if (b > Date.now() + 2 * 60000) return { error: 'That time hasn’t happened yet' };
+    return { in: a.toISOString(), out: b.toISOString(), moved: true };
+  }
+  function timesPart(sid, s) {
+    const box = (k, words, iso) => {
+      const id = 'st-' + k + '-' + sid;
+      return '<label>' + words + '<input type="time" id="' + id + '" value="' + esc(drafts[id] != null ? drafts[id] : hm(iso)) +
+        '" oninput="stepperTyped(this);stopMins(\'' + sid + '\')"></label>';
+    };
+    return '<div class="stop-times-fix">' + box('tin', 'Got there', s.arrivedAt) + box('tout', 'Left', s.departedAt) +
+      '<span class="stop-mins" id="st-mins-' + sid + '">' + esc(minsWords(readSpan(sid, s))) + '</span></div>';
+  }
+  function readSpan(sid, s) {
+    const at = (k, iso) => {
+      const id = 'st-' + k + '-' + sid, el = document.getElementById(id);
+      return el ? el.value : drafts[id] != null ? drafts[id] : hm(iso);
+    };
+    return spanFrom(at('tin', s.arrivedAt), at('tout', s.departedAt), s.arrivedAt, s.departedAt);
+  }
+  const minsWords = sp => (sp.error ? sp.error : minutesBetween(sp.in, sp.out) + ' min there');
+  window.stopMins = function (id) {
+    const el = document.getElementById('st-mins-' + id), s = stops[id];
+    if (el && s) el.textContent = minsWords(readSpan(id, s));
+  };
+  window.saveClearedTime = function (id) {
+    const s = stops[id], el = document.getElementById('st-tin-' + id);
+    if (!s || !storm || !s.skipped || !el) { fixing = null; render(); return; }
+    const was = s.arrivedAt || s.skippedAt;
+    if (el.value === hm(was)) { cancelFix(); return; }
+    const d = nearest(el.value, was);
+    if (!d) { showToast('Put in the time they got there'); el.focus(); return; }
+    if (d > Date.now() + 2 * 60000) { showToast('That time hasn’t happened yet'); return; }
+    const at = d.toISOString();
+    const patch = { fixedAt: new Date().toISOString(), fixedBy: myUid() || '', tappedIn: s.tappedIn || was };
+    // Arrived first and then marked cleared, or marked from the road: the
+    // time their bill says is the arrival where there is one (closeStorm).
+    if (s.arrivedAt) { patch.arrivedAt = at; if (!s.skippedAt || at > s.skippedAt) patch.skippedAt = at; }
+    else patch.skippedAt = at;
+    delete drafts['st-tin-' + id];
+    fixing = null; delete opened[id];
+    writeStop(id, patch);
+    showToast('Fixed — got to ' + nameOf(s) + ' at ' + clockTime(at));
+  };
+
   // Fixing a departed stop's figures (the storm still open). The rules let
   // the crew write numbers to a stop until the storm is closed.
   window.fixStop = function (id) { fixing = id; opened[id] = true; render(); };
   window.cancelFix = function () {
-    if (fixing) { delete drafts['st-inches-' + fixing]; delete drafts['st-lbs-' + fixing]; delete saltOnlyPick[fixing]; }
+    if (fixing) { ['inches', 'lbs', 'tin', 'tout'].forEach(k => { delete drafts['st-' + k + '-' + fixing]; }); delete saltOnlyPick[fixing]; }
     fixing = null; render();
   };
   window.saveFix = function (id) {
     const s = stops[id];
     if (!s || !storm) { fixing = null; render(); return; }
+    const span = readSpan(id, s);
+    if (span.error) { showToast(span.error); return; }
     if (!boxesFilled(id)) return;
     const inches = readStepper(id, 'inches', num(s.inchesCleared, 0));
     const lbs = readStepper(id, 'lbs', num(s.saltLbs, 0));
     const only = saltOnlyNow(s);
-    delete drafts['st-inches-' + id]; delete drafts['st-lbs-' + id]; delete saltOnlyPick[id];
+    ['inches', 'lbs', 'tin', 'tout'].forEach(k => { delete drafts['st-' + k + '-' + id]; });
+    delete saltOnlyPick[id];
     fixing = null;
     delete opened[id];          // back to its line, which shows the new figures
     const me = (window.YDAuth && window.YDAuth.user) || {};
-    writeStop(id, { inchesCleared: inches, saltLbs: lbs, saltOnly: only || null, fixedAt: new Date().toISOString(), fixedBy: me.uid || '' });
-    showToast('Fixed — ' + (only ? 'salt only, ' + lbs + ' lb' : inches + '", ' + lbs + ' lb salt'));
+    const patch = { inchesCleared: inches, saltLbs: lbs, saltOnly: only || null, fixedAt: new Date().toISOString(), fixedBy: me.uid || '' };
+    // The times put right, with the ones first tapped kept beside them.
+    if (span.moved) Object.assign(patch, { arrivedAt: span.in, departedAt: span.out,
+      tappedIn: s.tappedIn || s.arrivedAt || null, tappedOut: s.tappedOut || s.departedAt || null });
+    writeStop(id, patch);
+    showToast('Fixed — ' + (span.moved ? clockTime(span.in) + ' to ' + clockTime(span.out) + ', ' : '') +
+      (only ? 'salt only, ' + lbs + ' lb' : inches + '", ' + lbs + ' lb salt'));
   };
 
   // Skip shows the reasons as buttons on the card; one more tap says why.
@@ -1429,6 +1597,32 @@
       ['storms/' + storm.id + '/stops', b.id, { order: ao }],
     ]), 'reorder');
   };
+
+  // Dragged into a new place (dragorder.js): the stops nobody has started, in
+  // the order they now stand, take the places those stops had -- so one
+  // already started stays where it is. One write for the lot.
+  function dropStops(ids) {
+    if (!storm) { render(); return; }
+    const free = sortedStops().filter(movesFree);
+    const places = free.map(s => num(s.order, 0));
+    // Two with the same place (put in by two phones at once) are told apart.
+    for (let i = 1; i < places.length; i++) if (places[i] <= places[i - 1]) places[i] = places[i - 1] + 0.001;
+    const seq = ids.map(id => free.find(s => safeId(s.id) === id)).filter(Boolean);
+    // One put on by another phone meanwhile keeps to the end.
+    free.forEach(s => { if (seq.indexOf(s) === -1) seq.push(s); });
+    const moved = seq.map((s, i) => ({ s: s, was: num(s.order, 0), now: places[i] })).filter(x => x.was !== x.now);
+    if (!moved.length) { render(); return; }
+    const stormId = storm.id;
+    const put = key => {
+      const go = moved.filter(x => stops[x.s.id] && movesFree(stops[x.s.id]));
+      go.forEach(x => { stops[x.s.id].order = x[key]; });
+      render();
+      if (go.length) writeSoon(window.YDDb.putMany(go.map(x => ['storms/' + stormId + '/stops', x.s.id, { order: x[key] }])), 'reorder');
+    };
+    put('now');
+    undoOr('Moved', () => { if (storm && storm.id === stormId) put('was'); });
+  }
+  if (window.YDDragOrder) YDDragOrder.on('storm', dropStops, () => { renderWaiting = false; render(); });
 
   // Every pass is a separate billed visit -- that is how a long storm pays.
   // A 14-inch night is not one four-hour visit, it is the route run several
@@ -1867,7 +2061,7 @@
       // depart time exactly as before, so nothing changes for a storm worked
       // without the clock.
       const paused = window.YDClock
-        ? YDClock.pausedMinutesAt(storm.id, s.arrivedAt, s.departedAt) : 0;
+        ? YDClock.pausedMinutesAt(storm.id, s.arrivedAt, s.departedAt, [s.arrivedBy, s.departedBy]) : 0;
       const mins = Math.max(0, onSite - paused);
 
       // Numbers only, as on the stop card: these are frozen into the bill, and
@@ -2142,7 +2336,7 @@
     wrap.innerHTML = '<div class="section"><div class="section-head">' +
         '<span class="section-title">Last storm — ' + esc(stormDay(s)) + '</span></div>' +
       '<div class="section-body">' +
-        '<p class="hint" style="margin-top:0">Closed and billed. If a number is wrong, ask for a change — the office checks it.</p>' +
+        '<p class="hint" style="margin-top:0">Closed and billed. If a time or a number is wrong, ask for a change — the office checks it.</p>' +
         (list.length ? list.map(x => lastRow(s, x)).join('')
           : '<p class="empty-msg">' + (lastLoaded ? 'No visits were recorded on it.' : 'Loading…') + '</p>') +
       '</div></div>';
@@ -2167,13 +2361,15 @@
     const canAsk = !(st && st.id === 'waiting');
     return '<div class="ls-row">' +
       '<div class="ls-main"><b>' + esc(a.name || x.accountId) + '</b>' + (num(x.pass, 1) > 1 ? ' <span class="muted">pass ' + num(x.pass, 1) + '</span>' : '') +
-        '<div class="muted">' + (inches != null ? inches + '"' : 'no depth') + (saltWords(x) ? ' · ' + saltWords(x) : '') +
+        '<div class="muted">' + (x.arrivedAt && x.departedAt ? clockTime(x.arrivedAt) + '–' + clockTime(x.departedAt) + ' · ' : '') + (inches != null ? inches + '"' : 'no depth') + (saltWords(x) ? ' · ' + saltWords(x) : '') +
         (status ? ' · ' + status : '') + '</div></div>' +
       (askingStop === x.id
         ? '<div class="ls-ask">' +
             '<div class="grid g2">' +
               '<div class="field"><span class="label">Inches it should be</span><input id="lsIn" inputmode="decimal" value="' + (inches != null ? inches : '') + '"></div>' +
               '<div class="field"><span class="label">Salt (lbs) it should be</span><input id="lsSalt" inputmode="decimal" value="' + (lbs != null ? lbs : '') + '"></div>' +
+              '<div class="field"><span class="label">Got there</span><input type="time" id="lsTin" value="' + esc(hm(x.arrivedAt)) + '"></div>' +
+              '<div class="field"><span class="label">Left</span><input type="time" id="lsTout" value="' + esc(hm(x.departedAt)) + '"></div>' +
             '</div>' +
             '<div class="field"><span class="label">Why</span><input id="lsWhy" placeholder="e.g. typed 3, it was 5 by the garage"></div>' +
             '<div class="field-actions"><button class="btn btn-filled btn-sm" onclick="sendStopAsk(\'' + safeId(x.id) + '\')">Send to the office</button>' +
@@ -2198,7 +2394,10 @@
     const why = ((document.getElementById('lsWhy') || {}).value || '').trim();
     if (inches == null || Number.isNaN(inches) || lbs == null || Number.isNaN(lbs)) { showToast('Put in the numbers it should be'); return; }
     if (!why) { showToast('Say why, so the office knows'); return; }
-    if (inches === num(x.inchesCleared, null) && lbs === num(x.saltLbs, null)) { showToast('Those are the numbers it has now'); return; }
+    const t = elId => (document.getElementById(elId) || {}).value;
+    const span = x.arrivedAt && x.departedAt ? spanFrom(t('lsTin'), t('lsTout'), x.arrivedAt, x.departedAt) : { moved: false };
+    if (span.error) { showToast(span.error); return; }
+    if (!span.moved && inches === num(x.inchesCleared, null) && lbs === num(x.saltLbs, null)) { showToast('Those are the times and numbers it has now'); return; }
     const rid = 'cr' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     const rec = {
       type: 'stopFigures', stormId: s.id, targetId: x.id, targetPath: 'storms/' + s.id + '/stops/' + x.id,
@@ -2208,6 +2407,10 @@
       after: { inchesCleared: inches, saltLbs: lbs },
       createdAt: new Date().toISOString(),
     };
+    if (span.moved) {
+      Object.assign(rec.before, { arrivedAt: x.arrivedAt, departedAt: x.departedAt });
+      Object.assign(rec.after, { arrivedAt: span.in, departedAt: span.out });
+    }
     askedHere[s.id + '/' + x.id] = true;
     askingStop = null;
     Promise.resolve(window.YDDb.put('changeRequests', rid, rec)).catch(e => {
@@ -2222,6 +2425,8 @@
   // Clocked in or out (this phone, or the server ending the storm's shifts):
   // the "Clock back in" line and what the end of the route says follow it.
   document.addEventListener('yd-clock-changed', () => { if (storm) renderSoon(); });
+  // The customers' phones and emails come in after the stops (snow.js).
+  document.addEventListener('yd-snow-pricing', () => { if (storm) renderSoon(); });
 
   // Another screen pointing at a stop (Home): the Snow tab opened on it,
   // a finished one opened from its line.
@@ -2242,12 +2447,30 @@
                      currentStop: () => (storm ? currentStop(sortedStops()) : null),
                      focusStop: focusStop,
                      startPoint: () => startPoint, routeOrder: () => routeOrder.slice(),
+                     routeOrderSaid: () => routeOrderSaid, ordersRoute: ordersRoute,
+                     // A visit's times, read and checked the one way (billing.js too).
+                     hm: hm, spanFrom: spanFrom,
+                     readRoute: loadStartPoint,       // the order as it is on the server now
                      // The route bar's order, set by hand (null: worked out again).
                      setRouteOrder: ids => {
-                       if (!ydCan('snow', 'change')) { showToast('Changing the route needs Snow access'); return false; }
+                       if (!ordersRoute()) { showToast('Changing the route needs Snow access'); return false; }
+                       const was = routeOrder, wasSaid = routeOrderSaid;
                        routeOrder = Array.isArray(ids) ? ids.slice() : [];
-                       Promise.resolve(window.YDDb.put('settings', 'snow', { routeOrder: routeOrder }))
-                         .catch(e => console.warn('[storm] route order not yet on the server:', e && (e.code || e.message)));
+                       // One on hold or switched off isn't on the list being
+                       // moved: it keeps its place, after the stop it followed.
+                       if (routeOrder.length) was.forEach((id, i) => {
+                         if (routeOrder.indexOf(id) === -1) routeOrder.splice(i ? routeOrder.indexOf(was[i - 1]) + 1 : 0, 0, id);
+                       });
+                       routeOrderSaid = { by: routeOrder.length ? myShortName() : '', at: new Date().toISOString() };
+                       Promise.resolve(window.YDDb.put('settings', 'snow', { routeOrder: routeOrder,
+                         routeOrderBy: routeOrderSaid.by || null, routeOrderAt: routeOrderSaid.at }))
+                         .catch(e => {
+                           console.warn('[storm] route order not yet on the server:', e && (e.code || e.message));
+                           if (!e || e.code !== 'permission-denied') return;
+                           routeOrder = was; routeOrderSaid = wasSaid;
+                           showToast('Not saved — changing the route is not allowed for you');
+                           document.dispatchEvent(new CustomEvent('yd-route-order'));
+                         });
                        document.dispatchEvent(new CustomEvent('yd-route-order'));
                        return true;
                      } };

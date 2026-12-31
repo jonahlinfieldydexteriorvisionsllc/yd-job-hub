@@ -6989,3 +6989,61 @@ html[data-night] #stormWrap .visit-kind-btn.on { background:var(--accent); borde
 .rc-shot img { display:block; width:100%; height:240px; object-fit:contain; background:rgba(0,0,0,.06); }
 .rc-shot img[hidden] { display:none; }
 .rc-shot span { display:flex; align-items:center; justify-content:center; min-height:44px; }
+
+/* ------------------------------------------- dragging stops (dragorder.js)
+   The grip is the only part that takes the drag, so touch-action is switched
+   off there alone and the page still scrolls everywhere else. */
+.drag-grip { flex:none; width:44px; height:44px; display:inline-flex; align-items:center; justify-content:center;
+  font-size:22px; line-height:1; color:var(--muted); cursor:grab; touch-action:none; user-select:none; -webkit-user-select:none;
+  -webkit-touch-callout:none; border-radius:9px; }
+.drag-grip:hover { background:color-mix(in srgb, var(--brand) 14%, transparent); }
+.drag-grip.none { cursor:default; visibility:hidden; }
+.drag-held { position:relative; z-index:5; box-shadow:0 8px 24px rgba(0,0,0,.35); outline:2px solid var(--brand); }
+html.dragging-row, html.dragging-row * { cursor:grabbing !important; user-select:none; -webkit-user-select:none; }
+#stormWrap .stop.stop-ro { padding-left:4px; }
+#stormWrap .stop.stop-ro .drag-grip { margin-right:-6px; }
+
+/* The route's list to drag (snowroute.js). */
+.ro-btn { min-height:44px; margin-left:auto; }
+.ro-say { font-size:13px; color:var(--muted); margin:0 0 8px; }
+.ro-row { display:flex; align-items:center; gap:8px; padding:4px 8px 4px 2px; margin-bottom:5px; min-height:52px;
+  background:var(--surface-2); border:1px solid var(--border); border-radius:10px; }
+.ro-n { flex:none; min-width:22px; font-size:13px; font-weight:700; color:var(--brand-ink); text-align:center; }
+html[data-night] .ro-n { color:var(--brand-2); }
+.ro-main { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; }
+.ro-main b { font-size:14.5px; overflow-wrap:anywhere; }
+.ro-main small { font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
+.ro-move { flex:none; display:flex; gap:6px; }
+.ro-move button, .ro-move .none { width:44px; height:44px; flex:none; }
+.ro-move button { border:1px solid var(--border-strong); background:var(--surface); color:var(--text); border-radius:9px; font-size:14px; cursor:pointer; }
+@media (max-width:420px) { .ro-move { gap:4px; } .ro-move button, .ro-move .none { width:40px; } }
+
+/* The customer's phone and email on a snow card and a storm stop. */
+.snow-contact { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 2px; }
+.snow-contact .btn { min-height:40px; display:inline-flex; align-items:center; text-transform:none; letter-spacing:0; max-width:100%; overflow-wrap:anywhere; }
+@media (pointer:coarse), (max-width:720px) { .snow-contact .btn { min-height:44px; } }
+
+/* This person's own clock on the storm screen (storm.js clockHtml). */
+.storm-clock { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:8px 12px; margin:0 0 12px;
+  border:1px solid var(--border); border-radius:10px; background:var(--surface-2); font-size:14px; }
+.storm-clock .btn { min-height:48px; }
+.storm-clock.paused { border-color:var(--st-soon, #c9922f); }
+.storm-clock-why { display:grid; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:8px; width:100%; }
+
+/* A visit's times put right. */
+.stop-times-fix { display:flex; flex-wrap:wrap; align-items:flex-end; gap:8px 12px; width:100%; margin:0 0 10px; }
+.stop-times-fix label { flex:0 1 150px; min-width:0; display:flex; flex-direction:column; gap:4px; font-size:12px; font-weight:700; color:var(--muted); }
+.stop-times-fix input { min-height:48px; width:100%; min-width:0; padding:8px; font-size:16px; }
+.stop-mins { font-size:14px; font-weight:700; padding-bottom:14px; }
+
+/* Today at the top of the calendar (calendar.js nowHtml). */
+.cal-now { border:1px solid var(--border-strong); border-radius:12px; background:var(--surface-2); padding:10px 12px 12px; margin:0 0 14px; }
+.cal-now-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; margin:0 0 4px; }
+.cal-now-head b { font-size:16px; }
+.cal-now .cal-todo { background:var(--surface); }
+.cal-now .cal-todo-t { font-size:14px; }
+.cal-now .cal-todo-at { min-width:118px; font-size:13px; }
+@media (max-width:900px) { .cal-now .cal-todo { min-height:44px; } }
+@media (max-width:480px) { .cal-now .cal-todo-at { min-width:0; width:76px; } }
+.storm-clock > span { flex:1 1 0; min-width:0; }
+.storm-clock.asking > span { flex-basis:100%; }

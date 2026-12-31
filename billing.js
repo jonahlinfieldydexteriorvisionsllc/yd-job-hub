@@ -437,7 +437,7 @@
         card('Per crew-hour', money(b.revenuePerCrewHourCents), 'pos-top') +
         card('On site', b.onSiteMinutes + ' min') +
       '</div>' +
-      (canFix ? '<div class="hint" style="margin-bottom:8px">A depth wrong? Tap it to fix that visit.</div>' : '') +
+      (canFix ? '<div class="hint" style="margin-bottom:8px">A depth or a time wrong? Tap the depth to fix that visit.</div>' : '') +
       '<div id="stormFixArea"></div>' +
       '<div class="table-wrap"><table><thead><tr>' +
         '<th>Account</th><th>Visits</th><th>Depth</th><th>On site</th>' +
@@ -485,13 +485,21 @@
   // it is. Salt is a figure on the record, never what a visit is charged by.
   // only: true / false to make it a salt-only visit or a plowed one
   // (billed just the salt, or as plowed); left out, it stays as it was.
-  async function fixVisit(id, stopId, inches, saltLbs, by, expect, only) {
+  // times: { arrivedAt, departedAt } when those are put right too (Jonah, 31
+  // Dec 2026); left out, they stay. The plowing and the salt are priced by
+  // the depth and the pounds, so new times move only an hourly customer's
+  // labour, at the rate the visit was billed at.
+  async function fixVisit(id, stopId, inches, saltLbs, by, expect, only, times) {
     if (!ydCan('billing', 'change')) throw new Error('Changing a bill needs Billing access');
     const s = storms[id];
     if (!s) throw new Error('That storm is not closed');
     if (!(typeof inches === 'number' && isFinite(inches) && inches >= 0 && inches <= 60)) throw new Error('That depth is not a number the bill can use');
     if (saltLbs != null && !(typeof saltLbs === 'number' && isFinite(saltLbs) && saltLbs >= 0 && saltLbs <= 20000)) {
       throw new Error('That salt figure is not a number the bill can use');
+    }
+    if (times) {
+      const a = Date.parse(times.arrivedAt), d = Date.parse(times.departedAt);
+      if (!(d >= a) || d - a > 12 * 3600e3 || d > Date.now() + 2 * 60000) throw new Error('Those times are not ones a visit can have');
     }
     const needSignal = () => new Error('This needs a signal — try again when there is one');
     // The customer's pricing is loaded first: the step on the server below
@@ -528,7 +536,8 @@
           }
           // A request from before salt was in pounds names bags.
           const saltMoved = 'saltLbs' in bf ? fig(stop.saltLbs) !== fig(bf.saltLbs) : fig(stop.saltBags) !== fig(bf.saltBags);
-          if (fig(stop.inchesCleared) !== fig(bf.inchesCleared) || saltMoved) {
+          const timeMoved = !!bf.arrivedAt && (Date.parse(bf.arrivedAt) !== Date.parse(stop.arrivedAt) || Date.parse(bf.departedAt) !== Date.parse(stop.departedAt));
+          if (fig(stop.inchesCleared) !== fig(bf.inchesCleared) || saltMoved || timeMoved) {
             throw new Error('That visit has been changed since they asked — reject it, and they can ask again');
           }
         }
@@ -544,7 +553,16 @@
         const onlyNow = only === undefined || only === null ? !!(old ? old.saltOnly : stop.saltOnly) : !!only;
         const at = new Date().toISOString();
         const was = old ? { inches: old.inches, saltBags: old.saltBags == null ? null : old.saltBags,
-                            saltLbs: old.saltLbs == null ? null : old.saltLbs, totalCents: count(old.totalCents) } : null;
+                            saltLbs: old.saltLbs == null ? null : old.saltLbs, totalCents: count(old.totalCents),
+                            arrivedAt: old.arrivedAt || null, departedAt: old.departedAt || null, minutes: count(old.minutes) } : null;
+        const timed = !!times && (Date.parse(times.arrivedAt) !== Date.parse(stop.arrivedAt) || Date.parse(times.departedAt) !== Date.parse(stop.departedAt));
+        const from = timed ? times.arrivedAt : stop.arrivedAt, to = timed ? times.departedAt : stop.departedAt;
+        // The minutes there, the crew's pauses taken off, as closing works them out.
+        const spanNow = () => {
+          const onSite = minutesBetween(from, to);
+          const paused = window.YDClock ? YDClock.pausedMinutesAt(id, from, to, [stop.arrivedBy, stop.departedBy]) : 0;
+          return { minutes: Math.max(0, onSite - paused), onSiteMinutes: onSite, pausedMinutes: paused, arrivedAt: from || null, departedAt: to || null };
+        };
         const salt = keepSalt ? (stop.saltLbs == null ? null : stop.saltLbs) : saltLbs;
         // Salt went down on this visit (pounds, or bags on an older storm).
         const salted = salt != null ? count(salt) > 0 : count(stop.saltBags) > 0;
@@ -562,18 +580,24 @@
           const app = !salted ? 0 : wasSalted ? hadApp : (YDSnow.saltPerApplication(accountId) || 0);
           line = Object.assign({}, old, { saltLbs: salt, fixedAt: at, fixedBy: by || '', was: was,
             saltAppCents: app, saltCents: count(old.saltCents) - hadApp + app, totalCents: count(old.totalCents) - hadApp + app });
+          if (timed) {
+            const sp = spanNow(), rate = onlyNow ? 0
+              // A bill from before the rate was kept on it: today's.
+              : count(old.laborRateCents != null ? old.laborRateCents : (YDSnow.pricing()[accountId] || {}).laborRateCents);
+            // In whole hundredths of an hour, as snow.js priceVisit does.
+            const hundredths = rate ? Math.round(sp.minutes / 60 * (count(s.crewSize) || 1) * 100) : 0;
+            const labor = Math.round(hundredths * rate / 100);
+            Object.assign(line, sp, { manHours: hundredths / 100, laborCents: labor, totalCents: line.totalCents - count(old.laborCents) + labor });
+          }
         } else {
           // The time on site is the bill's own (pauses already taken off). A
           // visit that was left off the bill gets it worked out the way
           // closing does.
           const extra = {};
-          let mins = old ? count(old.minutes) : null;
+          let mins = old && !timed ? count(old.minutes) : null;
           if (mins == null) {
-            const onSite = minutesBetween(stop.arrivedAt, stop.departedAt);
-            const paused = window.YDClock ? YDClock.pausedMinutesAt(id, stop.arrivedAt, stop.departedAt) : 0;
-            mins = Math.max(0, onSite - paused);
-            Object.assign(extra, { accountId: accountId, pass: pass, minutes: mins, onSiteMinutes: onSite, pausedMinutes: paused,
-                                   arrivedAt: stop.arrivedAt || null, departedAt: stop.departedAt || null });
+            Object.assign(extra, { accountId: accountId, pass: pass }, spanNow());
+            mins = extra.minutes;
           }
           const p = YDSnow.priceVisit(accountId, inches, mins, s.crewSize, salted, { saltOnly: onlyNow });
           if (!p) {
@@ -583,7 +607,7 @@
           // Worked out at the customer's price today, so the rate printed
           // beside the labour line is today's too.
           const rate = (YDSnow.pricing()[accountId] || {}).laborRateCents;
-          line = Object.assign({}, old || extra, {
+          line = Object.assign({}, old || {}, extra, {
             inches: inches, saltLbs: salt, laborRateCents: rate != null ? rate : null,
             manHours: p.manHours, plowCents: p.plowCents, saltCents: p.saltCents, saltAppCents: p.saltAppCents || 0,
             laborCents: p.laborCents, totalCents: p.totalCents, saltOnly: onlyNow || null,
@@ -615,7 +639,8 @@
                    numbered: (b.invoiceNos || {})[accountId] || null,
                    // The two-week bill it went on, if any (snowbills.js).
                    onBill: window.YDSnowBills ? YDSnowBills.billWords(id, stopId) : '' };
-        return [patch, { inchesCleared: inches, saltLbs: salt, saltOnly: onlyNow || null, fixedAt: at, fixedBy: by || '' }];
+        return [patch, Object.assign({ inchesCleared: inches, saltLbs: salt, saltOnly: onlyNow || null, fixedAt: at, fixedBy: by || '' },
+          timed ? { arrivedAt: from, departedAt: to, tappedIn: stop.tappedIn || stop.arrivedAt || null, tappedOut: stop.tappedOut || stop.departedAt || null } : {})];
       });
     } catch (e) {
       if (e && e.message && !e.code) throw e;          // our own refusal, said as it is
@@ -652,9 +677,13 @@
         '<div class="field"><span class="label">Inches</span><input id="fvIn" inputmode="decimal" value="' + count(l.inches) + '"></div>' +
         '<div class="field"><span class="label">Salt used (lbs)</span><input id="fvSalt" inputmode="decimal" value="' +
           (l.saltLbs != null ? count(l.saltLbs) : '') + '" placeholder="' + (l.saltBags != null ? count(l.saltBags) + ' bags before' : '') + '"></div>' +
+        // A storm closed before December 2026 has no times on its bill.
+        (l.arrivedAt && l.departedAt && window.YDStorm && YDStorm.hm
+          ? '<div class="field"><span class="label">Got there</span><input type="time" id="fvTin" value="' + YDStorm.hm(l.arrivedAt) + '"></div>' +
+            '<div class="field"><span class="label">Left</span><input type="time" id="fvTout" value="' + YDStorm.hm(l.departedAt) + '"></div>' : '') +
       '</div>' +
       '<label class="chk mt"><input type="checkbox" id="fvOnly"' + (l.saltOnly ? ' checked' : '') + '> Salt only — no plowing (billed just the salt)</label>' +
-      '<div class="hint">The charge is worked out again from ' + esc(accountName(accountId)) + '’s pricing as it is today.</div>' +
+      '<div class="hint">The charge is worked out again from ' + esc(accountName(accountId)) + '’s pricing as it is today. New times on their own move only hourly labor.</div>' +
       '<div class="field-actions"><button class="btn btn-filled btn-sm" onclick="saveVisitFix(\'' + sid(id) + '\', \'' + sid(accountId) + '\', ' + pass + ')">Save</button>' +
         '<button class="btn btn-sm" onclick="document.getElementById(\'stormFixArea\').innerHTML=\'\'">Cancel</button></div>' +
     '</div>';
@@ -666,10 +695,15 @@
     const salt = saltEl && saltEl.value.trim() !== '' ? parseFloat(saltEl.value) : undefined;
     const onlyEl = document.getElementById('fvOnly');
     if (isNaN(inches) || (salt !== undefined && isNaN(salt))) { showToast('Put in numbers'); return; }
+    const l = ((billingCache[id] || {}).lines || []).find(x => x.accountId === accountId && (count(x.pass) || 1) === pass) || {};
+    const tin = document.getElementById('fvTin'), tout = document.getElementById('fvTout');
+    const span = tin && tout ? YDStorm.spanFrom(tin.value, tout.value, l.arrivedAt, l.departedAt) : { moved: false };
+    if (span.error) { showToast(span.error); return; }
     try {
       const me = (window.YDAuth && window.YDAuth.user) || {};
       const r = await fixVisit(id, stopIdOf(accountId, pass), Math.round(inches * 10) / 10,
-                               salt === undefined ? undefined : Math.round(salt), me.uid || '', undefined, onlyEl ? onlyEl.checked : undefined);
+                               salt === undefined ? undefined : Math.round(salt), me.uid || '', undefined, onlyEl ? onlyEl.checked : undefined,
+                               span.moved ? { arrivedAt: span.in, departedAt: span.out } : undefined);
       await stormDetail(id);
       // Kept on screen, not only in a passing message: an invoice already in
       // QuickBooks has to be changed there by hand.

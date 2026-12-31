@@ -126,7 +126,7 @@
   // business's own time, so however long they ran, none of it is billable --
   // counting it would inflate every "billable hours" figure with work nobody
   // is ever invoiced for.
-  function chargeableMs(e) { return canPause(e) ? billableMs(e) : 0; }
+  function chargeableMs(e) { return isBillable(e) ? billableMs(e) : 0; }
 
   const hours = milli => Math.round(milli / 36000) / 100;   // 2dp, for display
 
@@ -330,10 +330,17 @@
 
   // Snow (with a storm running) and jobs are work a customer pays for. Labor,
   // receipts and snow with no storm are the business's own time: every minute
-  // is paid and none of it is billable to anybody, so there is nothing for a
-  // pause to withhold and the button is not offered.
+  // is paid and none of it is billable to anybody.
   const BILLABLE_KINDS = ['job', 'storm'];
-  const canPause = e => BILLABLE_KINDS.indexOf(e.kind) !== -1;
+  const isBillable = e => BILLABLE_KINDS.indexOf(e.kind) !== -1;
+  // Pause is offered on those, and on a Snow shift too (Jonah, 31 Dec 2026:
+  // "add pause button like work shifts to snow shift"). Whoever clocks in to
+  // Snow before the storm is started stays on that shift through it -- one
+  // of the first real storms was worked that way from start to finish -- and
+  // had no Pause all night. The shift is still nobody's to be billed for,
+  // but a pause on it comes off the visit it fell in (pausedMinutesAt).
+  // Shop work and errands have nothing for a pause to withhold.
+  const canPause = e => isBillable(e) || e.kind === 'snow';
   // The words the crew read. The stored kinds stay 'labor' and 'receipts' so
   // every old shift still reads right; only what is SHOWN changed (Jonah,
   // 15 Oct 2026: "Labor" and "Receipts" confused the crew). 'repair' is time
@@ -1198,7 +1205,7 @@
       '<div class="clock-elapsed" data-live-entry="' + safeId(e.id) + '">' + fmtDur(paid) + '</div>' +
       '<div class="clock-sub">' + inWords(e.startedAt) +
         // What a customer is charged is the office's side of it.
-        (pausedMs(e) ? ' · ' + fmtDur(pausedMs(e)) + ' paused' + (seesAll() ? ' · ' + fmtDur(bill) + ' billable' : '') : '') +
+        (pausedMs(e) ? ' · ' + fmtDur(pausedMs(e)) + ' paused' + (seesAll() && isBillable(e) ? ' · ' + fmtDur(bill) + ' billable' : '') : '') +
       '</div>' +
       (p ? '<div class="clock-pausenote">Paused for ' + esc(p.reason) +
              ' — still being paid, not billed to the customer.</div>' : '') +
@@ -1786,7 +1793,7 @@
         '<div class="appr-nums">' +
           '<span><strong>' + fmtDur(paid) + '</strong> paid</span>' +
           (pause ? '<span>' + fmtDur(pause) + ' paused</span>' : '') +
-          (canPause(e)
+          (isBillable(e)
             ? '<span><strong>' + fmtDur(bill) + '</strong> billable</span>'
             : '<span>not billable</span>') +
           '<span class="appr-cost">' + money(costOf(paid, rateOf(e.uid))) + '</span>' +
@@ -3239,6 +3246,9 @@
         ? esc(String(figure(b.saltLbs) != null ? figure(b.saltLbs) : '–')) + ' → <b>' + esc(String(figure(a.saltLbs))) + ' lb salt</b>'
         : esc(String(figure(b.saltBags) != null ? figure(b.saltBags) : 0)) + ' → <b>' + esc(String(figure(a.saltBags))) + ' bags</b>');
     }
+    if (a.arrivedAt && a.departedAt) {
+      bits.unshift(clockTime(b.arrivedAt) + '–' + clockTime(b.departedAt) + ' → <b>' + clockTime(a.arrivedAt) + '–' + clockTime(a.departedAt) + '</b>');
+    }
     const storm = window.YDBilling && YDBilling.storms()[r.stormId];
     const day = storm && storm.startedAt ? new Date(storm.startedAt).toLocaleDateString('en-US', { weekday: 'short', month: 'numeric', day: 'numeric' }) : 'a storm';
     return '<div class="appr appr-req">' +
@@ -3352,7 +3362,8 @@
     // also reads an old storm's shifts first: olderReady).
     // Pounds; a request from before salt was weighed leaves the salt alone.
     YDBilling.fixVisit(r.stormId, r.targetId, figure(a.inchesCleared), 'saltLbs' in a ? figure(a.saltLbs) : undefined, (me() || {}).uid || '',
-                       { accountId: r.accountId || null, before: r.before || {} })
+                       { accountId: r.accountId || null, before: r.before || {} }, undefined,
+                       a.arrivedAt && a.departedAt ? { arrivedAt: a.arrivedAt, departedAt: a.departedAt } : undefined)
       .then(res => {
         const done = decided('approved');
         Object.assign(r, done);
@@ -3441,7 +3452,7 @@
           : '–' + (new Date(e.endedAt).toDateString() !== when.toDateString()
             ? new Date(e.endedAt).toLocaleDateString('en-US', { weekday: 'short' }) + ' ' : '') + clockTime(e.endedAt)) +
         ' · <b>' + fmtDur(paidMs(e)) + '</b>' +
-        (!own && canPause(e) ? ' · ' + fmtDur(billableMs(e)) + ' billable' : '') + '</div>' +
+        (!own && isBillable(e) ? ' · ' + fmtDur(billableMs(e)) + ' billable' : '') + '</div>' +
       (pause ? '<span class="shift-pause">' + fmtDur(pause) + ' paused</span>' : '') +
       (autoStopped(e) ? '<span class="shift-pause">⏱ no clock-out — stopped by the clock</span>' : '') +
       rejectedHtml(e) +
@@ -3466,7 +3477,7 @@
         (autoStopped(e) ? '<span class="shift-pause">⏱ no clock-out — stopped by the clock</span>' : '') +
         rejectedHtml(e) + '</td>' +
       '<td>' + fmtDur(paidMs(e)) + '</td>' +
-      (own ? '' : '<td>' + (canPause(e) ? fmtDur(billableMs(e)) : '—') + '</td>') +
+      (own ? '' : '<td>' + (isBillable(e) ? fmtDur(billableMs(e)) : '—') + '</td>') +
       '<td><span class="shift-flag ' + e.status + '">' + flagWords(e) + '</span></td>' +
       // Not on a rejected one: a change to it would still leave it rejected.
       (askable || fixable ? '<td>' + shiftAct(e, askable, fixable, false) + '</td>' : '') +
@@ -4063,7 +4074,7 @@
   // in anywhere ends a break, as breakOf has it). With no next shift yet it
   // runs to now, but never past BREAK_SHOW_HOURS -- the clock's own limit,
   // after which it stops being a break at all.
-  function pausedMinutesAt(stormId, fromIso, toIso) {
+  function pausedMinutesAt(stormId, fromIso, toIso, there) {
     const lo = ms(fromIso), hi = ms(toIso);
     if (!(lo && hi && hi > lo)) return 0;
     const overlap = (a, b) => Math.max(0, Math.min(b, hi) - Math.max(a, lo));
@@ -4072,16 +4083,22 @@
     // clock's cutoff needs the older shifts read first (olderReady).
     const pool = Object.values(known());
     const byUid = {};
-    pool.forEach(e => {
-      if (e.kind === 'storm' && e.targetId === stormId) byUid[e.uid] = byUid[e.uid] || [];
-    });
+    // On this storm: its own shifts, and a plain Snow shift (clocked in
+    // before the storm was started, see canPause) of someone who was at the
+    // property -- `there`, whoever tapped Arrive or Depart. Anyone else on a
+    // Snow shift may be at the shop, and a pause left open there must not
+    // take the crew's time off a customer's bill.
+    const at = (Array.isArray(there) ? there : []).filter(Boolean);
+    const onIt = e => (e.kind === 'storm' && e.targetId === stormId) ||
+      (e.kind === 'snow' && at.indexOf(e.uid) !== -1 && e.status !== 'rejected' && startMsOf(e) < hi && (endMsOf(e) == null || endMsOf(e) > lo - BREAK_SHOW_HOURS * 3600000));
+    pool.forEach(e => { if (onIt(e)) byUid[e.uid] = byUid[e.uid] || []; });
     pool.forEach(e => { if (byUid[e.uid]) byUid[e.uid].push(e); });
     let worst = 0;
     Object.keys(byUid).forEach(uid => {
       const theirs = byUid[uid];
       let off = 0;
       theirs.forEach(e => {
-        if (e.kind !== 'storm' || e.targetId !== stormId) return;
+        if (!onIt(e)) return;
         off += pausedMs(e, lo, hi);
         const from = endMsOf(e);
         if (e.endedFor !== 'break' || from == null) return;
@@ -4096,7 +4113,7 @@
         // day" tapped, the next shift a job in the morning) was the end of
         // their night, as a plain clock-out always was -- counting it took
         // hours of the whole crew's labour off every stop the others did.
-        if (!next || next.kind !== 'storm' || next.targetId !== stormId) return;
+        if (!next || !((next.kind === 'snow' && at.indexOf(next.uid) !== -1) || (next.kind === 'storm' && next.targetId === stormId))) return;
         let until = Math.min(startMsOf(next), from + BREAK_SHOW_HOURS * 3600000);
         // "Done for the day" ended it (endBreakDay).
         if (typeof e.breakOverAt === 'number') until = Math.min(until, e.breakOverAt);
@@ -4125,6 +4142,7 @@
   }
 
   window.YDClock = {
+    pauseReasons: PAUSE_REASONS,      // the storm screen's own Pause (storm.js)
     stormDone: stormDone,
     forJob: forJob,
     jobShifts: jobShifts,

@@ -744,8 +744,9 @@
     // above the calendar on a phone (the stylesheet shows one) -- built once.
     // My day has it in the page already.
     // The week as a list on a phone holds today's own (weekListHtml).
-    const anyTime = view === 'myday' || phoneWeek() ? '' : todayHtml();
-    wrap.innerHTML = filtersHtml() + '<div class="cal-shell">' +
+    // Today's is at the very top (nowHtml): this is another day's.
+    const anyTime = view === 'myday' || phoneWeek() || dayForNew() === today() ? '' : todayHtml();
+    wrap.innerHTML = nowHtml() + filtersHtml() + '<div class="cal-shell">' +
         '<aside class="cal-side' + (sideOpen ? ' open' : '') + '">' + sideHtml() + '</aside>' +
         '<div class="cal-main">' + topHtml() +
           // A phone has the side folded away behind ☰: the list goes on top.
@@ -789,6 +790,52 @@
         '</div>' +
       '</div>';
   }
+
+  // ------------------------------------------------- today, at the very top
+  //
+  // Jonah (31 Dec 2026): "make it so schedule things on calendar appear at
+  // top of homepage if theyre for the current day and also appear at top of
+  // the calendar tab. scheduled things first then non scheduled things set
+  // for that day below then the calendar under them." So whatever day or
+  // month the calendar is on, today heads it: what is at a set time, in
+  // order; then what is for any time today; what was left from earlier days
+  // last. Set times always show whole; the rest shows its first few, so the
+  // calendar stays near the top of a phone. What is switched off below is
+  // left out here too. My day on today is this same list, so it stands alone.
+  const NOW_SHOW = 4;
+  let nowAll = false;
+  function nowHtml() {
+    const t = today();
+    if (view === 'myday' && cursor === t) return '';
+    const items = occurrences(t, t).filter(o => o.auto !== 'storm' && !o.after);
+    const timed = items.filter(o => o.time).sort((a, b) => (minutesOf(a.time) || 0) - (minutesOf(b.time) || 0) || byKind(a, b));
+    const jobs = items.filter(o => !o.time && o.jobDay);
+    const anyTime = items.filter(o => !o.time && !o.jobDay).sort(byKind);
+    const late = carried();
+    const sub = o => [o.address, whoOn(o)].filter(Boolean).join(' · ');
+    const rest = jobs.concat(anyTime).map(o => todoRow(o, sub(o)))
+      .concat(late.length ? ['<div class="cal-todo-group late">⏰ From earlier — not done</div>']
+        .concat(late.map(o => todoRow(o, [shortDay(o.day), whoOn(o)].filter(Boolean).join(' · '), !o.done))) : []);
+    const n = jobs.length + anyTime.length + late.length;
+    // Cut by rows, never leaving the "From earlier" heading with nothing under it.
+    let cut = rest;
+    if (!nowAll && n > NOW_SHOW + 1) {
+      cut = rest.slice(0, NOW_SHOW + (jobs.length + anyTime.length < NOW_SHOW ? 1 : 0));
+      if (/cal-todo-group/.test(cut[cut.length - 1])) cut = cut.slice(0, -1);
+    }
+    const shownN = cut.filter(h => !/^<div class="cal-todo-group/.test(h)).length;
+    const left = '<div><div class="cal-todo-group">🕑 At set times</div>' +
+      (timed.length ? timed.map(o => todoRow(o, sub(o), false, fmtTimeRange(o.time, o.endTime || ''))).join('')
+        : '<div class="cal-today-none">Nothing at a set time today.</div>') + '</div>';
+    const right = n ? '<div>' + (jobs.length + anyTime.length ? '<div class="cal-todo-group">✅ Any time today</div>' : '') + cut.join('') +
+      (n > NOW_SHOW + 1 ? '<button class="link-btn cal-late-more" onclick="calNowAll(' + !nowAll + ')">' +
+        (nowAll ? 'Show fewer' : 'Show ' + (n - shownN) + ' more') + '</button>' : '') + '</div>' : '';
+    return '<div class="cal-now"><div class="cal-now-head"><b>Today — ' + esc(longDay(t)) + '</b>' + countHtml(dayCount(t)) + '</div>' +
+      // One under the other at every size: his order, "below".
+      left + right +
+      (adds() ? '<button class="link-btn cal-daylist-add" onclick="calAdd(\'' + t + '\')">+ Add to today</button>' : '') + '</div>';
+  }
+  window.calNowAll = function (on) { nowAll = !!on; render(); };
 
   // ------------------------------------------------------ any time today
   //
@@ -1290,6 +1337,8 @@
   function dayListHtml() {
     if (view === 'myday') return '';
     const day = dayForNew();
+    // Today is at the top of the page (nowHtml): not the same list twice.
+    if (day === today()) return '';
     const items = occurrences(day, day).filter(o => o.auto !== 'storm' && !o.after);
     // Where the crew is working first (the Job schedule), then the day.
     const jobs = items.filter(o => o.jobDay);
@@ -1494,7 +1543,10 @@
     if (!isPhone() || !s.offsetParent) { s.style.height = s.style.minHeight = s.style.maxHeight = ''; return; }
     const bar = document.querySelector('.tab-bar');
     const floor = bar && getComputedStyle(bar).position === 'fixed' ? bar.getBoundingClientRect().top : window.innerHeight;
-    const top = s.getBoundingClientRect().top + window.scrollY;
+    // Sized as though today's box above it were not there: scrolled past, the
+    // grid fills the screen as it always has.
+    const now = document.querySelector('#calWrap .cal-now');
+    const top = s.getBoundingClientRect().top + window.scrollY - (now ? now.offsetHeight + 14 : 0);
     const h = Math.round(clamp(floor - top - 8, FIT_MIN, floor - 8));
     s.style.height = s.style.minHeight = s.style.maxHeight = h + 'px';
   }

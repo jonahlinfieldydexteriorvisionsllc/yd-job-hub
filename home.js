@@ -1543,7 +1543,14 @@
     // phone, and they are for sorting later, when he's home (review of 4 Nov
     // 2026) -- then the crew's day, the money and the machines.
     if (!crewish && isOwner()) {
-      return greetingHtml() + actionsHtml() + stormHtml() + stormWatchHtml() + bidsNowHtml(all) + jobsHtml(all, true) + ownerDayHtml(d) + statsHtml(all) +
+      // First of all when the calendar has something for today (Jonah, 31 Dec
+      // 2026: "schedule things on calendar appear at top of homepage if
+      // theyre for the current day"); with nothing but what is left from
+      // earlier days, below the bids and jobs as before.
+      const day = ownerDayHtml(d);
+      const isToday = !!d && d !== 'loading' && [d.mineTimed, d.mineAny].some(l => l.some(x => !x.done));
+      return greetingHtml() + actionsHtml() + (isToday ? day : '') + stormHtml() + stormWatchHtml() + bidsNowHtml(all) + jobsHtml(all, true) +
+        (isToday ? '' : day) + statsHtml(all) +
         '<div class="hm-grid">' + [waitingHtml(), clockHtml(), eodHtml(), notesHtml(), crewDayHtml(d), invoiceHtml(all), bidsHtml(all, true), equipmentHtml()]
           .filter(Boolean).join('') + '</div>';
     }

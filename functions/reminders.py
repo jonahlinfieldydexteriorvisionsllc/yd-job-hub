@@ -1037,6 +1037,8 @@ CREW_WORDS = (("pickup", _pickup_of),
               ("shop", re.compile(r"\b(?:shop|yard work|the yard)\b", re.I)))
 DOCTOR_WORDS = re.compile(r"\b(doctor|dentist|dental|clinic|chiropract\w*|orthodont\w*|optometr\w*|dermatolog\w*|"
                           r"physical therapy|check-?up|physical)\b|\bdr\.\s", re.I)
+# Physical therapy as he writes it, "PT" (remind.js PT_WORDS: the same).
+PT_WORDS = re.compile(r"\bPT\b|\b[Pp]hysio(?:therap(?:y|ist))?\b", re.A)
 DAY_LIST_MAX = 6                  # named in the 7 am buzz; the rest are "+N more"
 
 
@@ -1242,7 +1244,7 @@ def _type_of(item, cal_kind=None, board_id=None, cal=None, board=None):
     if ck == "personal":
         # "Call the dentist" is a call to make, not the dentist.
         guess = "phone" if PHONE_FIRST.search(title) or PHONE_ANY.search(title) \
-            else "doctor" if DOCTOR_WORDS.search(title) else "personal"
+            else "doctor" if DOCTOR_WORDS.search(title) or PT_WORDS.search(title) else "personal"
     elif ck == "crew":
         guess = _by_words(title, CREW_WORDS) or "crew"
     else:

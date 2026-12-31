@@ -36,6 +36,10 @@
   const safe = s => String(s == null ? '' : s).replace(/[^A-Za-z0-9_-]/g, '');
   const onMap = a => !!a && a.lat != null && a.lng != null;
   const edits = () => typeof ydCan === 'function' && ydCan('snow', 'change');
+  // Putting the stops in another order is for anyone who works the route
+  // (storm.js ordersRoute); the rest of the bar's changes stay Snow change.
+  const orders = () => !!(window.YDStorm && YDStorm.ordersRoute && YDStorm.ordersRoute());
+  let ordering = false;       // the list to drag is showing in place of the strip
   // The bar plans the NEXT storm. While one is being worked it is only in
   // the way of the stops (and its order no longer changes anything), so it
   // is put away and the router is not asked.
@@ -137,6 +141,7 @@
   function render() {
     const wrap = el('snowRouteWrap');
     if (!wrap) return;
+    if (window.YDDragOrder && YDDragOrder.active('route')) return;    // not under a held stop
     wrap.hidden = stormOn();
     if (wrap.hidden) { wrap.innerHTML = ''; return; }
     const p = plan();
@@ -164,17 +169,34 @@
           '<b>' + esc(a.name || s.id) + '</b><small>' + esc(a.address || '') + '</small>' +
           (window.YDSnow && YDSnow.saltTag ? YDSnow.saltTag(a, false) : '') +
           (far ? '<small class="rt-warn">⚠ far from the last stop — check this address</small>' : '') +
-          (edits() ? '<span class="rt-move">' +
+          (orders() ? '<span class="rt-move">' +
             (n > 0 ? '<button onclick="routeMove(\'' + safe(s.id) + '\', -1)" title="Earlier" aria-label="Earlier">' + up + '</button>' : '') +
             (n < p.stops.length - 1 ? '<button onclick="routeMove(\'' + safe(s.id) + '\', 1)" title="Later" aria-label="Later">' + down + '</button>' : '') +
           '</span>' : '') + '</div>';
     }).join('');
     const strip = '<div class="rt-strip"><div class="rt-stop start"><span class="rt-n">🏠</span><b>Start</b><small>' + esc(p.start.label || '') + '</small></div>' +
       stopsHtml + '</div>';
+    // One line a stop, to drag (Jonah, 31 Dec 2026: "drag and rearrange").
+    // The strip runs sideways off a laptop's screen; a list down the page
+    // can be dragged from one end to the other.
+    const listHtml = '<div class="ro-say">Drag <b aria-hidden="true">⠿</b> to move a stop, or tap ▲ ▼. It’s saved as you go.</div>' +
+      '<div class="ro-list" data-drag-list="route">' + p.stops.map((s, n) => {
+        const a = s.a || {}, name = esc(a.name || s.id);
+        const arrow = (by, sign, word, on) => on
+          ? '<button type="button" onclick="routeMove(\'' + safe(s.id) + '\', ' + by + ')" aria-label="Move ' + name + ' ' + word + '">' + sign + '</button>' : '<span class="none"></span>';
+        return '<div class="ro-row" id="ro-' + safe(s.id) + '" data-drag-row="' + safe(s.id) + '">' +
+          '<span class="drag-grip" data-drag-grip title="Drag to move" aria-hidden="true">⠿</span><span class="ro-n">' + (n + 1) + '</span>' +
+          '<span class="ro-main"><b>' + name + '</b><small>' + esc(a.address || '') + '</small></span>' +
+          '<span class="ro-move">' + arrow(-1, '▲', 'earlier', n > 0) + arrow(1, '▼', 'later', n < p.stops.length - 1) + '</span></div>';
+      }).join('') + '</div>';
+    if (ordering && (!orders() || p.stops.length < 2)) ordering = false;
+    const said = byHand && YDStorm.routeOrderSaid ? YDStorm.routeOrderSaid() : { by: '', at: '' };
+    const when = said.at && !isNaN(new Date(said.at)) ? new Date(said.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
     wrap.innerHTML = '<div class="route-bar">' +
       '<div class="rt-head"><span>🚚 <b>Route</b> · ' + p.stops.length + ' stop' + (p.stops.length === 1 ? '' : 's') + '</span>' +
-        '<span>' + head + '</span>' + (byHand ? '<span class="rc-tag">order set by hand</span>' : '') + '</div>' +
-      (phone ? '<details class="rt-fold"' + (stripOpen ? ' open' : '') + ' ontoggle="routeFold(this)"><summary>Stops in order, with the drive between</summary>' + strip + '</details>' : strip) +
+        '<span>' + head + '</span>' + (byHand ? '<span class="rc-tag">order set by ' + (said.by ? esc(said.by) + (when ? ', ' + esc(when) : '') : 'hand') + '</span>' : '') +
+        (orders() && p.stops.length > 1 ? '<button type="button" class="btn btn-sm ro-btn' + (ordering ? ' btn-filled' : '') + '" onclick="routeOrdering()">' + (ordering ? '✓ Done' : '↕ Change the order') + '</button>' : '') + '</div>' +
+      (ordering ? listHtml : phone ? '<details class="rt-fold"' + (stripOpen ? ' open' : '') + ' ontoggle="routeFold(this)"><summary>Stops in order, with the drive between</summary>' + strip + '</details>' : strip) +
       // Only for whoever can take it: to anyone else it is a suggestion
       // they can do nothing with.
       (better && edits() ? '<div class="rt-better">A faster order: <b>' + miles(better.m) + ' mi · ' + mins(better.s) + '</b> — saves about ' +
@@ -188,15 +210,46 @@
   let stripOpen = false;    // kept through a redraw (moving a stop, the road times coming in)
   window.routeFold = function (d) { stripOpen = !!(d && d.open); };
 
+  window.routeOrdering = function () {
+    ordering = !ordering;
+    // Moved from the order as it is now, not as this phone read it earlier.
+    if (ordering && YDStorm.readRoute) YDStorm.readRoute();
+    render();
+  };
+
+  // The new order kept, with the one before it a tap away.
+  function setOrder(ids, words) {
+    const was = YDStorm.routeOrder();
+    if (!YDStorm.setRouteOrder(ids)) { render(); return; }
+    render(); refresh();
+    const back = () => { YDStorm.setRouteOrder(was.length ? was : null); render(); refresh(); };
+    if (typeof showUndo === 'function') showUndo(words, back, 8000); else showToast(words);
+  }
   window.routeMove = function (id, by) {
     const p = plan();
     if (!p) return;
     const ids = p.stops.map(s => s.id);
     const i = ids.indexOf(id), j = i + by;
     if (i === -1 || j < 0 || j >= ids.length) return;
+    // In the list the stop moved stays under the thumb that moved it, so a
+    // second tap moves the same one again (storm.js moveStop does the same).
+    const top = () => { const n = el('ro-' + safe(id)); return ordering && n ? n.getBoundingClientRect().top : null; };
+    const was = top();
     ids.splice(j, 0, ids.splice(i, 1)[0]);
-    if (YDStorm.setRouteOrder(ids)) { render(); refresh(); }
+    setOrder(ids, nameOf(id) + ' is stop ' + (j + 1));
+    const now = top();
+    if (was != null && now != null && now !== was) window.scrollBy({ top: now - was, left: 0, behavior: 'instant' });
   };
+  const nameOf = id => ((window.YDSnow && YDSnow.accounts()[id]) || {}).name || id;
+  if (window.YDDragOrder) YDDragOrder.on('route', shown => {
+    const p = plan();
+    if (!p) return;
+    const ids = p.stops.map(s => s.id);
+    // By the ids as drawn; one added meanwhile keeps to the end.
+    const next = shown.map(x => ids.find(id => safe(id) === x)).filter(Boolean);
+    ids.forEach(id => { if (next.indexOf(id) === -1) next.push(id); });
+    setOrder(next, 'Route order saved');
+  }, () => render());
   window.routeUseBetter = function () {
     if (!better) return;
     if (YDStorm.setRouteOrder(better.order)) { showToast('The next storm takes this order'); better = null; refresh(); }

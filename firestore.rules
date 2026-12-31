@@ -232,6 +232,12 @@ service cloud.firestore {
             && request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys().hasOnly(['patterns', 'lines', 'updatedAt'])
             && request.resource.data.patterns is map)
         || (docId == 'snow' && canChange('snow'))
+        // Anyone working the route may put its stops in another order (storm.js
+        // setRouteOrder; Jonah, 31 Dec 2026: "make it so crew can drag and
+        // rearrange route in snow") -- the order and who set it, never the yard.
+        || (docId == 'snow' && isWorker() && resource != null && request.resource != null
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['routeOrder', 'routeOrderBy', 'routeOrderAt'])
+            && request.resource.data.routeOrder is list && request.resource.data.routeOrder.size() <= 300)
         || (docId in ['invoicing', 'quickbooksMap', 'invoiceReminders', 'snowBilling'] && canChange('billing'))
         || (docId == 'supplyAliases' && canChange('supplies')
             && request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys().hasOnly(['map', 'updatedAt']))
