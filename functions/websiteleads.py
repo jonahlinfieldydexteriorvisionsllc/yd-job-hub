@@ -263,6 +263,21 @@ STRONG = (
          r"|\bvideo ads for your (\w+ )?(business|company|brand)\b[^.?!\n]{0,20}\bdone for you\b"
          r"|\b(turn|turns) your (job |project )?photos into (short )?(videos?|reels?|ads?|video ads?)\b"
          r"|\b(enter|paste|type in|drop in) your (website|url|web address)\b[^.?!\n]{0,30}\b(and|to) (you )?(get|see)\b")),
+    # Side-income sign-ups (Jonah, 2 Jan 2027, after a cuddling directory's came
+    # in as a lead: "website form is spam"). All weight 3, never enough alone,
+    # and only the one offering it counts: someone wanting a job writes "any
+    # side income opportunities?", a realtor or a buyer "no commission", and a
+    # customer "I won't send follow-ups, just call me".
+    (3, "it offers you a way to make money on the side",
+     _rx(r"\b(share|sharing|offer|offering|introduce|introducing|present|presenting|announcing|invite you to) "
+         r"[^.?!\n]{0,60}\b(side|extra|passive|residual|additional|second)[- ](income|hustle|gig|cash) (opportunit|program)")),
+    (3, "it wants you to sign up and list yourself",
+     _rx(r"\b(listing|joining|signing up|sign-?up) is (always |completely |totally |100% )?free\b[^.?!\n]{0,30}"
+         r"(\$0|\b0%|\bzero|\bno) commission|\b(create|claim) your free (profile|listing)\b"
+         r"|\bset (your|their) own (hourly )?rates\b|\bkeep 100% of (your (earnings|tips|pay)|what you (earn|make))")),
+    (3, "it says it won't write again",
+     _rx(r"\bone[- ]time (invitation|invite)\b[^.?!\n]{0,40}\bfollow[- ]?ups?\b"
+         r"|\bwe (won'?t|will not) (send|be sending) (you )?(any )?(more |further |other )?follow[- ]?ups?\b")),
     # Systems and apps sold by the month (Jonah, 2 Dec 2026, after one selling
     # a lead finder came in as a lead: "people attempting to sell systems").
     # The words of a product's sign-up page: "plans start at $20", "try it
@@ -457,7 +472,7 @@ JUDGE_SYSTEM = """You read one message sent through the contact form on the webs
 Visions, a landscaping, hardscaping and snow removal company near Madison, Wisconsin. Decide one thing: \
 is the person SELLING something to YD -- marketing, video ads, SEO, Google reviews, websites, leads, software, \
 financing or payment processing for YD, a listing in a directory, catalogue or marketplace (free ones too), \
-a partner or referral program, a lead broker's offer to send YD clients, cleaning, insurance, \
+a partner or referral program, a side-income or gig sign-up, a lead broker's offer to send YD clients, cleaning, insurance, \
 staffing, supplies -- or is it anyone else?
 
 selling is true ONLY when the message is clearly a pitch to YD. It is false for everyone asking YD for \
